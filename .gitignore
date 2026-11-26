@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-demo/
+.venv/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db
+# scan work, photos and personal plans stay local
+build/
+*.local.*

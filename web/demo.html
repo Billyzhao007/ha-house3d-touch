@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>House 3D · live demo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Cpath d=%22M2 8 8 3l6 5v6H2z%22 fill=%22%23ffc24d%22/%3E%3C/svg%3E">
+  <meta name="description" content="House 3D: a live 3D model of your home inside Home Assistant. Demo with simulated devices.">
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b0f19; overflow: hidden; }
+    iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+    .demo-badge {
+      position: fixed; left: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 10;
+      display: flex; align-items: center; gap: 7px; padding: 6px 11px; border-radius: 999px;
+      font: 600 11.5px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; color: #d6deef;
+      background: rgba(14, 19, 32, 0.88); border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .demo-badge i { width: 7px; height: 7px; border-radius: 50%; background: #ffc24d; }
+    .demo-badge button, .demo-badge a { color: #8fb8ff; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; text-decoration: none; }
+    .demo-badge .x { color: #8a93a6; }
+  </style>
+</head>
+<body>
+  <home-assistant></home-assistant>
+  <iframe title="House 3D" allow="fullscreen"></iframe>
+  <div class="demo-badge" role="note">
+    <i></i><span>Demo · no real devices</span> ·
+    <button id="reset" type="button" title="Forget plan edits made in this demo">Reset</button> ·
+    <a href="https://github.com/kichappa/ha-house3d" target="_blank" rel="noopener">GitHub</a>
+    <button id="hide" class="x" type="button" aria-label="Hide this note">✕</button>
+  </div>
+  <script type="module" src="./src/demo/mock-ha.js"></script>
+</body>
+</html>

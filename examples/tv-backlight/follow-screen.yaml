@@ -1,0 +1,29 @@
+# automations.yaml: the TV box posts {r, g, b, dark} to this webhook (tools/onn/topcolor.sh).
+# Replace CHANGE_ME_webhook_id with your own long random id and light.tv_backlight with your lamp.
+- id: house3d_tv_backlight_follows_screen
+  alias: TV backlight follows the picture
+  mode: restart
+  triggers:
+    - trigger: webhook
+      webhook_id: CHANGE_ME_webhook_id
+      allowed_methods: [POST]
+      local_only: true
+  conditions:
+    - condition: state
+      entity_id: input_boolean.tv_backlight_follows_screen
+      state: "on"
+  actions:
+    - choose:
+        - conditions:
+            - condition: template
+              value_template: "{{ trigger.json.dark | int(0) == 1 }}"
+          sequence:   # a dark picture: a dim warm glow instead of black
+            - action: light.turn_on
+              target: { entity_id: light.tv_backlight }
+              data: { brightness_pct: 5, color_temp_kelvin: 2700 }
+      default:
+        - action: light.turn_on
+          target: { entity_id: light.tv_backlight }
+          data:
+            rgb_color: "{{ [trigger.json.r | int(0), trigger.json.g | int(0), trigger.json.b | int(0)] }}"
+            brightness_pct: "{{ [25, ([trigger.json.r | int(0), trigger.json.g | int(0), trigger.json.b | int(0)] | max / 2.55) | round(0)] | max }}"

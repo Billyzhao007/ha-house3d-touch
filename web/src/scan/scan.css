@@ -1,0 +1,30 @@
+/* house3d: the "Scan a room" page. Reuses the editor's .btn / .block / .field look where loaded. */
+.scan { max-width: 720px; margin: 0 auto; padding: 16px; color: #e8ecf4; font: 14px/1.45 system-ui, sans-serif; }
+.scan-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.scan-bar h1 { display: flex; align-items: center; gap: 8px; font-size: 18px; margin: 0; }
+.scan .block { background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+.scan .block h3 { margin: 0 0 8px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #9aa4b8; }
+.scan .field { display: grid; gap: 4px; margin-bottom: 10px; }
+.scan .field span { color: #9aa4b8; font-size: 12px; }
+.scan select { background: #141a26; color: inherit; border: 1px solid rgba(255,255,255,.14); border-radius: 10px; padding: 8px; font: inherit; }
+.scan .fields { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.scan .btn { display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,.08); color: inherit; border: 1px solid rgba(255,255,255,.12);
+  border-radius: 10px; padding: 8px 12px; font: inherit; cursor: pointer; }
+.scan .btn.primary { background: #2f7cf6; border-color: #2f7cf6; }
+.scan .btn.wide { width: 100%; justify-content: center; margin-top: 10px; }
+.scan .btn:disabled { opacity: .45; cursor: default; }
+.scan .btn.link { background: none; border: none; color: #7fb0ff; padding: 6px 0; }
+.scan-count { color: #9aa4b8; font-size: 12px; }
+.scan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; margin-top: 8px; }
+.scan-thumb { position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: #0d1119; }
+.scan-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-del { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; border: none;
+  background: rgba(0,0,0,.6); color: #fff; display: grid; place-items: center; cursor: pointer; }
+.scan-status { margin-top: 8px; color: #cfd6e4; min-height: 1.4em; }
+.scan-tips { margin: 0; padding-left: 18px; color: #cfd6e4; }
+.scan-job { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 8px 0; border-top: 1px solid rgba(255,255,255,.06); flex-wrap: wrap; }
+.scan-job span { color: #9aa4b8; }
+.scan .pill { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: rgba(255,255,255,.08); }
+.scan .pill.on { background: rgba(60,200,120,.2); color: #8ff0b8; }
+.scan .note.bad { color: #ff9a8a; }
+html.mode-scan, html.mode-scan body { background: #0b0f17; min-height: 100%; overflow: auto; }

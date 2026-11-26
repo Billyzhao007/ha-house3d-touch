@@ -1,0 +1,19 @@
+{
+  "name": "ha-house3d",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:demo": "vite --open /demo.html",
+    "build": "vite build",
+    "build:demo": "vite build --config vite.demo.config.js",
+    "preview:demo": "vite preview --outDir dist-demo"
+  },
+  "dependencies": {
+    "lucide": "^0.544.0",
+    "three": "^0.186.1"
+  },
+  "devDependencies": {
+    "vite": "^6.3.5"
+  }
+}

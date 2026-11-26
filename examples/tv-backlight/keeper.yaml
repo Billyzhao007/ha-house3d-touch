@@ -1,0 +1,32 @@
+# automations.yaml: keeps tools/onn/topcolor.sh running on the TV box (it stops when the box reboots),
+# only while the TV is on, and passes the two helpers to it. Needs the Android TV (ADB) integration:
+# replace media_player.tv_adb with your box's ADB media player, CHANGE_ME_webhook_id and <ha-ip>.
+- id: house3d_tv_topcolor_keeper
+  alias: TV colour script keeper
+  mode: queued
+  max: 5
+  triggers:
+    - trigger: state
+      entity_id: media_player.tv_adb
+      to: [on, idle, playing, paused]
+    - trigger: time_pattern
+      minutes: /10
+    - trigger: homeassistant
+      event: start
+    - trigger: state
+      entity_id: [input_number.tv_colour_interval, input_number.tv_colour_band]
+  conditions:
+    - condition: template
+      value_template: "{{ states('media_player.tv_adb') not in ['off', 'standby', 'unavailable', 'unknown'] }}"
+  actions:
+    - action: androidtv.adb_command
+      target: { entity_id: media_player.tv_adb }
+      data:
+        command: >-
+          printf 'INTERVAL=%s\nBAND=%s\n'
+          {{ states('input_number.tv_colour_interval') | float(1) }}
+          {{ states('input_number.tv_colour_band') | int(15) }} > /data/local/tmp/topcolor.conf;
+          p=$(cat /data/local/tmp/topcolor.pid 2>/dev/null);
+          if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then
+          HA_HOST=<ha-ip> HOOK=CHANGE_ME_webhook_id setsid nohup sh /data/local/tmp/topcolor.sh >/dev/null 2>&1 </dev/null & echo started;
+          else echo running; fi
