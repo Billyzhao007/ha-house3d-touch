@@ -8,7 +8,7 @@ import { phoneLayout, sameLayout } from './ui/layout.js';
 import { icon } from './ui/icons.js';
 import { isNative, isPhone, post, incoming, haptic } from './bridge.js';
 import { publishWidgets, runWidgetAction } from './widgets.js';
-import { bindPlan, watch, findGroups, setGroup, watchSun, watchPresence } from './ha.js';
+import { bindPlan, watch, resync, findGroups, setGroup, watchSun, watchPresence } from './ha.js';
 import { ZONE_COLORS } from './three/zones.js';
 import { initKiosk, toggleKiosk } from './kiosk.js';
 import { layoutPin, applyUiPrefs } from './prefs.js';
@@ -263,6 +263,7 @@ async function boot() {
     window.addEventListener('pointercancel', () => { edge = null; }, true);
   }
   incoming.applyRemote = (update) => store.applyRemote(update);
+  store.onSettled = resync; // a settled command: show what the device really did
   watch((update) => store.applyRemote(update)); // live Home Assistant state
   incoming.adopt = (state) => store.adopt(state);
   incoming.share = () => store.share();

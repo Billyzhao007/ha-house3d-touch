@@ -1085,3 +1085,41 @@ html.lowpower :is(.top, .tooltip, .floors, .view-reset, .panel-toast, .menu, .co
 }
 
 .disp-fault { color: #ffb86b; }
+
+/* house3d: the TV remote, shaped like one: a round D-pad with OK, keys below, a volume rocker beside */
+.remote-body { flex: none; display: flex; align-items: center; justify-content: center; gap: 22px; margin: 8px 0 4px;
+  padding: 18px 20px; border-radius: 30px; background: linear-gradient(180deg, rgba(255,255,255,.075), rgba(255,255,255,.03));
+  border: 1px solid rgba(255,255,255,.1); }
+.remote-main { display: grid; justify-items: center; gap: 16px; }
+.dpad-ring { position: relative; width: 196px; height: 196px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,.04) 38%, rgba(255,255,255,.09) 39%, rgba(255,255,255,.06) 100%);
+  border: 1px solid rgba(255,255,255,.12); }
+.dpad-ring .round { position: absolute; background: transparent; border: none; }
+.dpad-ring .arrow { width: 62px; height: 62px; }
+.dpad-ring .arrow:active, .dpad-ring .arrow.pressed { background: rgba(255,255,255,.12); }
+.dpad-ring .up { top: 2px; left: 50%; transform: translateX(-50%); }
+.dpad-ring .down { bottom: 2px; left: 50%; transform: translateX(-50%); }
+.dpad-ring .left { left: 2px; top: 50%; transform: translateY(-50%); }
+.dpad-ring .right { right: 2px; top: 50%; transform: translateY(-50%); }
+.dpad-ring .ok { width: 78px; height: 78px; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  background: rgba(255,255,255,.13); border: 1px solid rgba(255,255,255,.16); font-weight: 700; font-size: 15px; letter-spacing: .04em; }
+.remote-keys { display: flex; gap: 14px; }
+.remote-keys .round { width: 50px; height: 50px; }
+.vol-pill { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 66px; padding: 10px 0 10px;
+  border-radius: 33px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); }
+.vol-pill .vol-key { width: 48px; height: 48px; background: rgba(255,255,255,.08); }
+.vol-mute { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); background: transparent; border: none; cursor: pointer; }
+.vol-mute.on { color: #ff8a7a; }
+.vol-track { --v: 0; position: relative; width: 14px; height: 118px; border-radius: 7px; background: rgba(255,255,255,.12);
+  overflow: hidden; touch-action: none; cursor: ns-resize; }
+.vol-track.unknown { cursor: default; opacity: .5; }
+.vol-fill { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--v) * 100%); border-radius: 7px;
+  background: linear-gradient(0deg, #2f7cf6, #8ab8ff); }
+.vol-pct { font-size: 12px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 15px; }
+@media (max-width: 380px) { .dpad-ring { width: 170px; height: 170px; } .remote-body { gap: 14px; padding: 16px; } }
+/* house3d: the remote's sizes beat the generic `html.ios .round` (42 px) */
+.remote-body .dpad-ring .arrow { width: 62px; height: 62px; }
+.remote-body .dpad-ring .ok { width: 82px; height: 82px; }
+.remote-body .remote-keys .round { width: 50px; height: 50px; }
+.remote-body .vol-pill .vol-key { width: 48px; height: 48px; }
+.remote-body .dpad-ring { background: rgba(255,255,255,.06); }

@@ -100,6 +100,74 @@ weights are **CC BY-NC 4.0: non-commercial only**. For commercial use, swap in t
 licensed [`facebook/VGGT-1B-Commercial`](https://huggingface.co/facebook/VGGT-1B-Commercial).
 OWLv2 is Apache-2.0.
 
+## TV colour watcher & TV/soundbar setup
+
+`tools/tv_setup.py` sets up each TV for you. It describes your TV setup to House 3D (the TV, an
+optional soundbar, a remote, and where volume goes) and, if you want, installs the **TV colour
+watcher**. The watcher is a small script that runs on the TV box. It averages the top of the
+picture on the box itself and sends only `{r, g, b, dark}` to a Home Assistant webhook, and a lamp
+behind the TV takes that colour. No pixels leave the TV. One file, Python standard library only.
+
+**You need:**
+- An Android TV / Google TV box with network ADB on (Developer options → network debugging), and
+  `adb` on the computer that runs the tool. The script was written on an onn 4K Plus (Android 14).
+- HA's [Android TV integration](https://www.home-assistant.io/integrations/androidtv/) (ADB) for the box: its
+  `media_player` runs `androidtv.adb_command`.
+- Optional: the [Android TV Remote](https://www.home-assistant.io/integrations/androidtv_remote/) integration
+  for the D-pad, a colour lamp for the backlight, and a soundbar or AVR `media_player`.
+- A long-lived access token (your HA profile → Security). Inside an HA add-on, use
+  `HASS_URL=http://supervisor/core` and the add-on's supervisor token instead.
+
+```sh
+export HASS_URL=http://homeassistant.local:8123 HASS_TOKEN=<long-lived token>
+python3 tools/tv_setup.py add                       # asks about each TV; prints the plan of changes
+python3 tools/tv_setup.py add --config tvs.yaml     # or flags: --slug --name --address --media-player --remote --light --soundbar --volume
+python3 tools/tv_setup.py add ... --apply           # makes the changes
+python3 tools/tv_setup.py list                      # TVs set up by the tool
+python3 tools/tv_setup.py remove <slug> --apply     # undoes it, stops the script on the TV and deletes it
+```
+
+Nothing changes without `--apply`. The default is a dry run that prints every change first. For
+each TV, `add` checks ADB, pushes the script (`tools/onn/topcolor_v2.sh`; `--script` picks another)
+to `/data/local/tmp/` and tests it. It then creates the helpers `input_boolean.<slug>_backlight_follows`,
+`input_number.<slug>_colour_interval` and `<slug>_colour_band`, a random webhook id, and two
+automations. "Backlight follows the picture" colours the lamp from the webhook. "Colour watcher
+keeper" restarts the script over ADB after a reboot while the TV is on, and passes it the helpers.
+It also creates `script.<slug>_volume_step` and links everything in the dashboard. Without a lamp,
+it skips the watcher and only sets up the remote and volume. Settings stay in
+`tools/tv_setup.<slug>.json` (git-ignored; it holds the webhook id).
+
+The script reads the screen in one of two ways. `screenrecord` raw frames give 5 samples a second,
+but their format and orientation differ between devices. `add` runs the script's `probe` while
+the screen is on and uses raw frames only when they check out; it needs a picture with dark rows
+at one end, such as a letterboxed film or a menu bar. Otherwise it uses `screencap` (about one
+sample a second) and prints how to switch later (`--mode auto --flip 0|1`).
+
+**Volume routes** (`--volume`): the TV sheet's volume rocker calls `script.<slug>_volume_step` with
+`steps: +1 / -1`.
+
+| Route | Sends |
+|---|---|
+| `tv` | `media_player.volume_up` / `volume_down` to the TV's media player |
+| `soundbar` | `volume_set` on the soundbar from its current level when HA knows it, else `volume_up` / `volume_down` |
+| `adb-cec` | `input keyevent 24/25` on the TV over ADB; HDMI-CEC passes it on to the soundbar or AVR |
+| `remote` | `remote.send_command` `VOLUME_UP` / `VOLUME_DOWN` (Android TV Remote) |
+
+**Linking in the dashboard:** link the TV and the lamp in the editor first (Real device), then run
+`add`. It finds the plan items by their links. If it can't tell which item is which, pass
+`--tv-item` / `--light-item`. It sets `remote`, `volumeScript` and `tvColour` on the TV item and
+`follow` on the lamp. Then the TV's sheet shows a remote and "Backlight from the picture" with
+that TV's own switch and helpers ([plan format](docs/plan-format.md)). The tool reads the stored
+plan again just before writing, and stops if it changed meanwhile. The previous plan stays in
+`house3d_plan_prev`.
+
+**No native transitions.** The follow automation applies each colour as soon as it arrives:
+`light.turn_on` with `hs_color` and `brightness`, mode `restart`, and no `transition`. Some bulbs
+show the wrong colour partway through a native fade (an IKEA KAJPLATS turns reds and oranges
+green), and TP-Link Tapo bulbs ignore it. The v2 script already eases between colours on the TV.
+If a per-lamp restart-mode step script `script.lamp_step_<lamp>` exists, the automation calls
+that instead, with `transition: 0`.
+
 ## Credits
 
 - [house-control](https://github.com/0xProbabillity/house-control) by 0xProbabillity: the original 3D web app, plan format, furniture and lamp models (MIT, [web/LICENSE.house-control](web/LICENSE.house-control)).

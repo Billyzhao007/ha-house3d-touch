@@ -12,6 +12,9 @@ TV box (tools/onn/topcolor.sh) --POST {r,g,b,dark}--> HA webhook --> lamp behind
 
 ## Setup
 
+`tools/tv_setup.py` does all of this for you, for any number of TVs, and links the dashboard
+(see "TV colour watcher & TV/soundbar setup" in the main README). By hand:
+
 1. Add the helpers in [`helpers.yaml`](helpers.yaml), or create them in Settings → Helpers.
 2. Push the script to the box and start it once. Needs ADB over the network (developer options).
    ```sh

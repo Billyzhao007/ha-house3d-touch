@@ -86,6 +86,46 @@ export function createStore(config) {
   const COOL_DOWN = { light: 300, ac: 900 };
   const outbox = new Map();
 
+  // house3d: what this view last asked each device for. Until the device reports it (or has had
+  // HOLD ms after its last command to do so), Home Assistant's older values - the previous step of
+  // a slider drag, the middle of a fade - must not overwrite it, or the control snaps back. When
+  // the hold ends, onSettled asks for the device's real state again: a command a cloud device
+  // silently dropped then shows as not done instead of looking done forever.
+  const HOLD = { light: 2500, ac: 6000 };
+  const intent = new Map(); // id -> { want: { key: value }, timer }
+  // Devices report back slightly different numbers than were sent (4200 K -> 4201 K, a colour after
+  // HSV rounding): close enough counts as confirmed, so the control does not jump when the hold ends.
+  const rgbOfHex = (x) => (typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x) ? [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16)) : null);
+  const same = (a, b, key) => {
+    if (a === b) return true;
+    if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) < (key === 'temp' ? 60 : key === 'target' ? 0.5 : 0.015); // K, °, 0-1
+    const ra = rgbOfHex(a), rb = rgbOfHex(b);
+    return Boolean(ra && rb && ra.every((v, i) => Math.abs(v - rb[i]) <= 8));
+  };
+  function hold(id, keys) {
+    const g = intent.get(id) || { want: {}, timer: 0 };
+    Object.assign(g.want, keys);
+    clearTimeout(g.timer); g.timer = 0; // held for as long as a command is in flight
+    intent.set(id, g);
+  }
+  function release(kind, id) {
+    const g = intent.get(id);
+    if (!g) return;
+    clearTimeout(g.timer);
+    g.timer = setTimeout(() => { if (intent.get(id) === g) intent.delete(id); store.onSettled?.(id); }, HOLD[kind]);
+  }
+  /** A remote patch minus the keys a local change still owns. */
+  function screen(id, patch) {
+    const g = intent.get(id);
+    if (!g) return patch;
+    const out = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (!(k in g.want)) out[k] = v;
+      else if (same(v, g.want[k], k)) { delete g.want[k]; out[k] = v; } // confirmed by the device
+    }
+    return out;
+  }
+
   function transmit(kind, id, patch) {
     if (!canCommand()) return Promise.resolve();
     const current = kind === 'light' ? state.lights[id] : state.acs[id];
@@ -111,7 +151,7 @@ export function createStore(config) {
     transmit(kind, id, patch)
       .catch((error) => rollback(kind, id, patch, before, entry, error))
       .then(() => setTimeout(() => {
-        if (!entry.pending) { outbox.delete(id); return; }
+        if (!entry.pending) { outbox.delete(id); release(kind, id); return; }
         const [next, prior] = [entry.pending, entry.before];
         entry.pending = entry.before = null;
         run(kind, id, next, prior, entry);
@@ -155,7 +195,7 @@ export function createStore(config) {
     if (!Object.keys(diff).length) return false;
     const before = Object.fromEntries(Object.keys(diff).map((k) => [k, cur[k]]));
     Object.assign(cur, clean);
-    if (!remote) dispatch('light', id, diff, before);
+    if (!remote) { hold(id, diff); dispatch('light', id, diff, before); }
     return true;
   }
 
@@ -172,7 +212,7 @@ export function createStore(config) {
     const before = Object.fromEntries(Object.keys(diff).map((k) => [k, cur[k]]));
     Object.assign(cur, clean);
     const { roomTemp, idle, ...sendable } = diff;
-    if (!remote && Object.keys(sendable).length) dispatch('ac', id, sendable, before);
+    if (!remote && Object.keys(sendable).length) { hold(id, sendable); dispatch('ac', id, sendable, before); }
     return true;
   }
 
@@ -287,8 +327,8 @@ export function createStore(config) {
     // State reported by real devices (native provider). Never echoed back as a command.
     applyRemote(update) {
       let any = false;
-      for (const [id, patch] of Object.entries(update.lights || {})) any = writeLight(id, patch, { remote: true }) || any;
-      for (const [id, patch] of Object.entries(update.acs || {})) any = writeAC(id, patch, { remote: true }) || any;
+      for (const [id, patch] of Object.entries(update.lights || {})) any = writeLight(id, screen(id, patch), { remote: true }) || any;
+      for (const [id, patch] of Object.entries(update.acs || {})) any = writeAC(id, screen(id, patch), { remote: true }) || any;
       for (const [id, f] of Object.entries(update.features || {})) {
         if (!state.acs[id] || JSON.stringify(features[id]) === JSON.stringify(f)) continue;
         features[id] = f;

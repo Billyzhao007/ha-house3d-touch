@@ -214,6 +214,11 @@ export async function command({ id, patch, state }) {
   }
 }
 
+// house3d: devices to report again at the next poll although their state object is unchanged
+// (the store asks once a command has settled, see store.onSettled).
+const stale = new Set();
+export const resync = (id) => { stale.add(id); };
+
 /** Watches the linked entities and reports their changes as `applyRemote` updates. */
 export function watch(apply, { interval = 250 } = {}) {
   // house3d: per plan item, not per entity: two items can share one entity (a bike and the plug
@@ -229,7 +234,8 @@ export function watch(apply, { interval = 250 } = {}) {
       const s = dev.entity ? hass.states[dev.entity] : null;
       const t = dev.sensor ? hass.states[dev.sensor] : null;
       const last = seen.get(id);
-      const changed = first || !last || last.s !== s || last.t !== t;
+      const forced = stale.delete(id);
+      const changed = forced || first || !last || last.s !== s || last.t !== t;
       if (!changed) continue;
       seen.set(id, { s, t });
       if (dev.kind === 'light') {

@@ -10,3 +10,5 @@ Thumbs.db
 # scan work, photos and personal plans stay local
 build/
 *.local.*
+# tools/tv_setup.py keeps each TV's settings (with its webhook id) next to it
+tools/tv_setup.*.json

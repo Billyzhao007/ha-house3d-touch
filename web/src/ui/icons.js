@@ -9,6 +9,7 @@ import {
   List, Trash2, Scan, Redo2, Map as MapIcon, DoorClosed, Armchair,
   Layers, ChevronsUp, RotateCw, ZoomIn, ZoomOut, SquareSplitHorizontal, CopyPlus, AppWindow, SquareDashed,
   ToggleLeft, Speaker, AudioLines, WashingMachine, Wind as WindIcon, Maximize, Minimize, Lock, Bike,
+  Volume2, VolumeX, Play, Pause, SkipBack, SkipForward, ChevronUp,
 } from 'lucide';
 
 const ICONS = {
@@ -29,6 +30,7 @@ const ICONS = {
   split: SquareSplitHorizontal, duplicate: CopyPlus, window: AppWindow, room: SquareDashed,
   // house3d: wall plates and dumb devices
   switch: ToggleLeft, outlet: Plug, ceilingFan: Fan, speaker: Speaker, soundbar: AudioLines, appliance: Box, washer: WashingMachine, dryer: WashingMachine, fridge: Box, maximize: Maximize, minimize: Minimize, lock: Lock, presence: Radar, bike: Bike, floorFan: Fan,
+  volume: Volume2, muted: VolumeX, play: Play, pause: Pause, skipBack: SkipBack, skipFwd: SkipForward, up: ChevronUp,
 };
 
 export function icon(name, size = 18, stroke = 1.8) {

@@ -26,6 +26,7 @@ Every item is centred on `pos` (`[x, z]` metres, x east, z south) and faces +z b
 | `hasLight`, `lightString`, `fanString` | ceilingFan | Light kit or not; pull-string states (`"off"`): only what is pulled on runs. |
 | `confirm`, `confirmOff`, `critical` | any | Ask before switching (media players ask both ways unless `confirm: false`); `critical` keeps All on/off, scenes and groups away from it (a fridge's plug). |
 | `remote`, `volumeScript` | tv | `remote.*` entity for the D-pad (remote.send_command); a script called with `steps: ±1` for volume. |
+| `tvColour: {interval, band, light}` | tv | The TV sheet's "Backlight from the picture": its two `input_number` helpers (sample interval, band) and the plan id of the lamp behind it, whose `follow` is the switch. Without it the sheet uses `input_number.tv_colour_interval` / `tv_colour_band` and the first lamp with `follow`. `tools/tv_setup.py` writes it. |
 | `follow` | lamp | An `input_boolean` shown as "follows the picture" in the lamp's sheet (see examples/tv-backlight). |
 | `presence`, `moving`, `distance`, `inBed` | presence | Entities of a presence sensor (e.g. an LD2410 radar). A figure stands at the measured distance in the direction the sensor faces, sways while moving, lies on the nearest bed when in bed. |
 | `ySnap: false` | small devices | Don't sit on the furniture underneath (soundbars, table lamps, speakers do by default). |

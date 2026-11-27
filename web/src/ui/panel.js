@@ -677,13 +677,17 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   // house3d: the TV backlight follows the top of the picture (tools/onn/topcolor.sh on the Onn):
   // its switch, and the two helpers the script reads (how often it samples, how tall the top band is).
   // The "Onn topcolor keeper" automation passes them on to the TV while it is on.
+  // The TV item's `tvColour: { interval, band, light }` (written by tools/tv_setup.py) names its helpers and the
+  // plan id of its lamp (whose `follow` is the switch); without it, these helpers and the first lamp with `follow`.
   const TV_COLOUR = { interval: 'input_number.tv_colour_interval', band: 'input_number.tv_colour_band' };
-  function tvColourSection() {
-    if (!entityState(TV_COLOUR.interval) && !entityState(TV_COLOUR.band)) return null;
-    const follower = config.lights.find((l) => l.follow);
+  function tvColourSection(tv) {
+    const tc = tv?.tvColour;
+    const ids = tc ? { interval: tc.interval, band: tc.band } : TV_COLOUR;
+    if (!entityState(ids.interval) && !entityState(ids.band)) return null;
+    const follower = tc ? config.lights.find((l) => l.id === tc.light && l.follow) : config.lights.find((l) => l.follow);
     const set = (eid, value) => serviceCall('input_number', 'set_value', { value }, eid).catch((e) => toast(e.message || String(e)));
     const followBtn = follower ? h('button.disp-toggle', {
-      onclick: () => { haptic('tick'); serviceCall('input_boolean', 'toggle', {}, follower.follow).catch((e) => toast(e.message || String(e))); },
+      onclick: (e) => { haptic('tick'); e.currentTarget.classList.toggle('on'); serviceCall('input_boolean', 'toggle', {}, follower.follow).catch((er) => toast(er.message || String(er))); },
     }, h('span.disp-knob'), h('span', h('b', `${follower.name} follows the picture`), h('small', 'takes the colour of the top of the screen'))) : null;
     const choice = (eid, options) => {
       const row = h('div.disp-seg');
@@ -696,8 +700,8 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       };
       return { row, draw };
     };
-    const every = choice(TV_COLOUR.interval, [[0, 'Fastest'], [0.5, '0.5 s'], [1, '1 s'], [2, '2 s'], [5, '5 s']]);
-    const band = choice(TV_COLOUR.band, [[10, '10 %'], [15, '15 %'], [25, '25 %'], [40, '40 %']]);
+    const every = choice(ids.interval, [[0, 'Fastest'], [0.5, '0.5 s'], [1, '1 s'], [2, '2 s'], [5, '5 s']]);
+    const band = choice(ids.band, [[10, '10 %'], [15, '15 %'], [25, '25 %'], [40, '40 %']]);
     const everyLabel = h('span');
     const bandLabel = h('span');
     const el = h('div.tv-colour', followBtn,
@@ -709,8 +713,8 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       update() {
         followBtn?.classList.toggle('on', entityState(follower.follow)?.state === 'on');
         every.draw(); band.draw();
-        const iv = Number(entityState(TV_COLOUR.interval)?.state);
-        const b = Number(entityState(TV_COLOUR.band)?.state);
+        const iv = Number(entityState(ids.interval)?.state);
+        const b = Number(entityState(ids.band)?.state);
         everyLabel.textContent = Number.isFinite(iv) ? (iv === 0 ? 'as fast as it can' : `${iv} s + sampling`) : '—';
         bandLabel.textContent = Number.isFinite(b) ? `top ${b} %` : '—';
       },
@@ -735,9 +739,10 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const volRow = h('div.slider-row', mute, volume.el,
       h('button.round', { 'aria-label': 'Louder', onclick: () => { haptic('tick'); call('volume_up'); } }, icon('plus', 18)));
     const transport = h('div.media-transport',
-      h('button.round', { 'aria-label': 'Previous', onclick: () => call('media_previous_track') }, icon('back', 18, 2.2)),
-      h('button.round.play', { 'aria-label': 'Play or pause', onclick: () => { haptic('light'); call('media_play_pause'); } }, icon('film', 20)),
-      h('button.round', { 'aria-label': 'Next', onclick: () => call('media_next_track') }, icon('next', 18, 2.2)));
+      h('button.round', { 'aria-label': 'Previous', onclick: () => call('media_previous_track') }, icon('skipBack', 18, 2.2)),
+      h('button.round.play', { 'aria-label': 'Play or pause', onclick: () => { haptic('light'); call('media_play_pause'); } }, icon('play', 20, 2.2)),
+      h('button.round', { 'aria-label': 'Next', onclick: () => call('media_next_track') }, icon('skipFwd', 18, 2.2)));
+    const playBtn = transport.children[1];
     const source = h('select.media-select', { onchange: () => call('select_source', { source: source.value }) });
     const soundMode = h('select.media-select', { onchange: () => call('select_sound_mode', { sound_mode: soundMode.value }) });
     const sourceRow = h('label.media-field', h('span', 'Input'), source);
@@ -747,6 +752,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     // through a script (e.g. the soundbar's CEC-over-ADB step script, steps: ±1). Arrows and volume
     // repeat while held.
     let remoteEl = null;
+    let volEntity = null, vTrack = null, vPct = null, muteKey = null, remotePlay = null;
     if (cfg.remote || cfg.volumeScript) {
       const key = (k) => serviceCall('remote', 'send_command', { command: k }, cfg.remote).catch((e) => toast(`Remote: ${e.message || e.code || e}`));
       const vol = (n) => (cfg.volumeScript
@@ -763,23 +769,63 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         }, ico);
       };
       const tap = (label, ico, run, cls = '') => h(`button.round${cls}`, { 'aria-label': label, onclick: () => { haptic('light'); run(); } }, ico);
-      const txt = (t) => h('span.remote-txt', t);
-      remoteEl = h('div.remote',
-        cfg.remote ? h('div.dpad',
-          h('span'), repeat('Up', icon('down', 20, 2.4), () => key('DPAD_UP'), '.up'), h('span'),
-          repeat('Left', icon('back', 20, 2.4), () => key('DPAD_LEFT')), tap('OK', txt('OK'), () => key('DPAD_CENTER'), '.ok'),
-          repeat('Right', icon('next', 20, 2.4), () => key('DPAD_RIGHT')),
-          h('span'), repeat('Down', icon('down', 20, 2.4), () => key('DPAD_DOWN')), h('span')) : null,
-        h('div.remote-row',
-          cfg.remote ? tap('Back', icon('undo', 18, 2.2), () => key('BACK')) : null, // house3d: a return arrow, like the remote's
-          cfg.remote ? tap('Home', icon('home', 18), () => key('HOME')) : null,
-          cfg.remote ? tap('Play or pause', icon('film', 18), () => key('MEDIA_PLAY_PAUSE')) : null,
-          repeat('Volume down', icon('minus', 18, 2.4), () => vol(-1)),
-          txt('Vol'),
-          repeat('Volume up', icon('plus', 18, 2.4), () => vol(1))));
+      // house3d: shaped like a remote: a round D-pad with OK in the middle, the keys under it, and a
+      // volume rocker beside it (+ on top, - at the bottom). With a volume script the level lives on
+      // the soundbar in the same room: the rocker shows it, and dragging its track sets it there.
+      volEntity = cfg.volumeScript
+        ? config.lights.find((l) => l.type === 'soundbar' && l.room === cfg.room && l.link?.service === 'homeassistant' && l.link.id.startsWith('media_player.'))?.link.id || null
+        : entity;
+      const volTarget = volEntity;
+      vTrack = h('div.vol-track', h('i.vol-fill'));
+      vPct = h('span.vol-pct', '');
+      muteKey = h('button.vol-mute', {
+        'aria-label': 'Mute', onclick: () => {
+          if (!volTarget) return;
+          haptic('tick');
+          mediaCall(volTarget, 'volume_mute', { is_volume_muted: !entityState(volTarget)?.attributes?.is_volume_muted }).catch((e) => toast(`Mute: ${e.message || e.code || e}`));
+        },
+      }, icon('volume', 20, 2));
+      let drag = null;
+      const levelAt = (ev) => { const r = vTrack.getBoundingClientRect(); return clamp(1 - (ev.clientY - r.top) / r.height, 0, 1); };
+      const setLevel = (v) => { pending = Date.now(); vTrack.style.setProperty('--v', String(v)); vPct.textContent = `${Math.round(v * 100)}%`; };
+      vTrack.addEventListener('pointerdown', (ev) => {
+        if (!volTarget || entityState(volTarget)?.attributes?.volume_level == null) return;
+        ev.preventDefault(); vTrack.setPointerCapture(ev.pointerId); drag = true; setLevel(levelAt(ev));
+      });
+      vTrack.addEventListener('pointermove', (ev) => { if (drag) setLevel(levelAt(ev)); });
+      const endDrag = (ev) => {
+        if (!drag) return;
+        drag = null;
+        const v = levelAt(ev);
+        setLevel(v); haptic('tick');
+        mediaCall(volTarget, 'volume_set', { volume_level: Math.round(v * 100) / 100 }).catch((e) => toast(`Volume: ${e.message || e.code || e}`));
+      };
+      vTrack.addEventListener('pointerup', endDrag);
+      vTrack.addEventListener('pointercancel', () => { drag = null; });
+      const dpad = cfg.remote ? h('div.dpad-ring',
+        repeat('Up', icon('up', 26, 2.4), () => key('DPAD_UP'), '.arrow.up'),
+        repeat('Left', icon('back', 26, 2.4), () => key('DPAD_LEFT'), '.arrow.left'),
+        repeat('Right', icon('next', 26, 2.4), () => key('DPAD_RIGHT'), '.arrow.right'),
+        repeat('Down', icon('down', 26, 2.4), () => key('DPAD_DOWN'), '.arrow.down'),
+        tap('OK', h('span', 'OK'), () => key('DPAD_CENTER'), '.ok')) : null;
+      remotePlay = cfg.remote ? tap('Play or pause', icon('play', 20, 2.2), () => key('MEDIA_PLAY_PAUSE')) : null;
+      const keys = cfg.remote ? h('div.remote-keys',
+        tap('Back', icon('undo', 20, 2.2), () => key('BACK')),
+        tap('Home', icon('home', 20, 2), () => key('HOME')),
+        remotePlay) : null;
+      remoteEl = h('div.remote-body',
+        h('div.remote-main', dpad, keys),
+        h('div.vol-pill',
+          muteKey,
+          repeat('Volume up', icon('plus', 20, 2.4), () => vol(1), '.vol-key'),
+          vTrack,
+          repeat('Volume down', icon('minus', 20, 2.4), () => vol(-1), '.vol-key'),
+          vPct));
     }
-    const tvColour = cfg.type === 'tv' ? tvColourSection() : null; // house3d
-    nodes.push(h('div.field-label', h('span', 'Volume')), volRow, transport, ...(remoteEl ? [h('div.field-label', h('span', 'Remote')), remoteEl] : []),
+    const tvColour = cfg.type === 'tv' ? tvColourSection(cfg) : null; // house3d
+    const volLabel = h('div.field-label', h('span', 'Volume'));
+    const playLabel = h('div.field-label', h('span', 'Playback'));
+    nodes.push(...(remoteEl ? [h('div.field-label', h('span', 'Remote')), remoteEl] : []), volLabel, volRow, playLabel, transport,
       ...(tvColour ? [h('div.field-label', h('span', 'Backlight from the picture')), tvColour.el] : []), sourceRow, modeRow, now);
     const fill = (sel, list, cur) => {
       const key = JSON.stringify(list);
@@ -798,10 +844,27 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         sub.replaceChildren(roomName.get(cfg.room), ' · ', h('b', !s ? 'Not found' : s.state === 'unavailable' ? 'Offline' : s.state[0].toUpperCase() + s.state.slice(1)),
           what ? ` · ${what}` : '');
         const hasVol = a.volume_level != null && !cfg.volumeScript;
-        volRow.style.display = hasVol ? '' : 'none';
-        if (hasVol && Date.now() - pending > 2500) { volume.set(Math.round(a.volume_level * 100)); big.set(Math.round(a.volume_level * 100), !on || a.is_volume_muted); }
-        if (!hasVol) big.set(on ? 100 : 0, !on);
+        // house3d: with a remote, volume lives on the remote's rocker; no separate (orphaned) section
+        const volSection = hasVol && !remoteEl;
+        volRow.style.display = volLabel.style.display = volSection ? '' : 'none';
+        if (volSection && Date.now() - pending > 2500) { volume.set(Math.round(a.volume_level * 100)); big.set(Math.round(a.volume_level * 100), !on || a.is_volume_muted); }
+        if (!volSection) big.set(on ? 100 : 0, !on);
+        nodes[1].style.display = remoteEl ? 'none' : ''; // the big % readout: the rocker shows the level
         mute.classList.toggle('on', Boolean(a.is_volume_muted));
+        const playing = s?.state === 'playing';
+        playBtn.replaceChildren(icon(playing ? 'pause' : 'play', 20, 2.2));
+        remotePlay?.replaceChildren(icon(playing ? 'pause' : 'play', 20, 2.2));
+        const media = ['playing', 'paused', 'buffering'].includes(s?.state) || Boolean(a.media_title);
+        playLabel.style.display = transport.style.display = media ? '' : 'none';
+        if (vTrack) {
+          const vs = volEntity ? entityState(volEntity)?.attributes || {} : {};
+          const known = vs.volume_level != null;
+          vTrack.classList.toggle('unknown', !known);
+          if (known && Date.now() - pending > 2500) { vTrack.style.setProperty('--v', String(vs.volume_level)); vPct.textContent = vs.is_volume_muted ? 'muted' : `${Math.round(vs.volume_level * 100)}%`; }
+          if (!known) vPct.textContent = '';
+          muteKey.replaceChildren(icon(vs.is_volume_muted ? 'muted' : 'volume', 20, 2));
+          muteKey.classList.toggle('on', Boolean(vs.is_volume_muted));
+        }
         sourceRow.style.display = Array.isArray(a.source_list) && a.source_list.length ? '' : 'none';
         if (Array.isArray(a.source_list)) fill(source, a.source_list, a.source);
         modeRow.style.display = Array.isArray(a.sound_mode_list) && a.sound_mode_list.length ? '' : 'none';
@@ -926,7 +989,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     // backlight following the TV picture): a switch for it at the top of the sheet.
     let followBtn = null;
     if (!group && cfg.follow) {
-      followBtn = h('button.disp-toggle.follow', { onclick: () => { haptic('tick'); serviceCall('input_boolean', 'toggle', {}, cfg.follow).catch((e) => toast(e.message || String(e))); } },
+      followBtn = h('button.disp-toggle.follow', { onclick: () => { haptic('tick'); followBtn.classList.toggle('on'); serviceCall('input_boolean', 'toggle', {}, cfg.follow).catch((e) => toast(e.message || String(e))); } },
         h('span.disp-knob'), h('span', h('b', cfg.followLabel || 'Follow the TV picture'), h('small', 'its colour comes from the top of the TV screen')));
       nodes.push(followBtn);
     }
@@ -947,6 +1010,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
     return {
       nodes,
+      live: Boolean(followBtn), // house3d: the follow switch is an HA helper the store doesn't watch
       update() {
         const l = s();
         powerBtn.classList.toggle('on', l.on);
