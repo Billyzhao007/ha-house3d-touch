@@ -5,7 +5,7 @@
 #
 #   sh topcolor_v2.sh probe   check this box once: screenrecord raw frames (size, orientation, rate) vs screencap
 #   sh topcolor_v2.sh once    print a few smoothed samples and exit
-#   sh topcolor_v2.sh         loop: POST {r,g,b,dark} to http://$HA_HOST:$HA_PORT/api/webhook/$HOOK
+#   sh topcolor_v2.sh         loop: POST {r,g,b,dark,k} to http://$HA_HOST:$HA_PORT/api/webhook/$HOOK
 #
 # What changed from topcolor.sh (v1):
 #  - letterbox aware: the picture's top/bottom edges are tracked with hysteresis (content showing up in a bar
@@ -20,8 +20,14 @@
 #    jumping back and forth (cross-cutting, strobing), and a dark state that needs DARK_HOLD s of dark picture.
 #  - commands are paced for a Tapo L530 (0.3-0.6 s a command; HA calls a restart-mode step script, newest wins):
 #    >= 0.4 s apart for big changes, 0.6 s for normal ones, 1.2 s for small drifts, a keepalive every 30 s.
-#    The webhook payload is unchanged ({r,g,b,dark}); r,g,b are what the lamp should show now (max channel >= 64
-#    while following; < 64 only while easing into the warm 5 % dark state, which ends with one dark=1).
+#  - colour policy: the saturation boost (x1.5) only applies to colourful samples (ramped in by Oklab chroma
+#    0.02-0.06); near-grey samples become a white at their own colour temperature (McCamy CCT, 2700-6500 K) and
+#    brightness, blended smoothly between the two; a held colour never lasts: a steady picture (0.6 s) or any
+#    hold over 1.5 s gets through the deadband.
+#  - PAYLOAD {r,g,b,dark,k}: r,g,b = the colour the lamp should show now (max channel >= 64 while following,
+#    < 64 only while easing into dark); k = kelvin (2700-6500) when that colour is a white (r,g,b is then ~that
+#    white, brightness = max(r,g,b), for lamps without colour temperature), else 0; dark=1 (r=g=b=k=0) = warm
+#    2700 K at 13/255, sent once the lamp has eased down to it.
 #
 # HA's helpers still reach the script through /data/local/tmp/topcolor.conf: only INTERVAL=<seconds> and
 # BAND=<percent> lines with plain numbers count, and the file is never sourced. BAND is now the depth of the
@@ -132,7 +138,8 @@ mode == "cap" && row >= 0 && row < H { if (fmt == 5) addpx(row, $3, $2, $1); els
 '
 
 # ---------------------------------------------------------------------------------------------------------
-# FOLLOWER: "T" every TICK s (the clock), "S ..." samples, "Z" (TV asleep) in; "r g b dark" commands out.
+# FOLLOWER: "T" every TICK s (the clock), "S ..." samples, "Z" (TV asleep) in; "r g b dark k" commands out
+# (k = kelvin when the colour sits on the bulb-white locus, else 0).
 FOLLOWER='
 function s2l(c) { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ^ 2.4 }
 function l2s(c) { if (c <= 0) return 0; if (c >= 1) return 255; return 255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ^ (1 / 2.4) - 0.055) }
@@ -154,9 +161,67 @@ function torgb(L, A, B,   l, m, s) {
   QG = l2s(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s)
   QB2 = l2s(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
 }
+function smooth(x, e0, e1,   t) { t = (x - e0) / (e1 - e0); t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t) }
+# correlated colour temperature of an sRGB colour (McCamy); 6500 for black
+function cct(r, g, b,   X, Y, Z, S, x, y, n) {
+  r = s2l(r); g = s2l(g); b = s2l(b)
+  X = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b
+  Y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b
+  Z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b
+  S = X + Y + Z; if (S <= 0) return 6500
+  x = X / S; y = Y / S; if ((0.1858 - y) < 1e-9 && (0.1858 - y) > -1e-9) return 6500
+  n = (x - 0.3320) / (0.1858 - y)
+  return 449 * n ^ 3 + 3525 * n ^ 2 + 6823.3 * n + 5520.33
+}
+function kclamp(k) { return k < KMIN ? KMIN : k > KMAX ? KMAX : k }
+# the bulb white at K kelvin as sRGB with max 255 (WR WG WB): Planckian locus to 4000 K, daylight locus from 5000 K
+function white(K,   u, xp, yp, Kd, xd, yd, f, x, y, X, Z, r, g, b, mx) {
+  if (K < 1667) K = 1667; if (K > 25000) K = 25000; u = 1000 / K
+  if (K <= 4000) xp = -0.2661239 * u ^ 3 - 0.2343589 * u ^ 2 + 0.8776956 * u + 0.179910
+  else xp = -3.0258469 * u ^ 3 + 2.1070379 * u ^ 2 + 0.2226347 * u + 0.240390
+  if (K <= 2222) yp = -1.1063814 * xp ^ 3 - 1.34811020 * xp ^ 2 + 2.18555832 * xp - 0.20219683
+  else if (K <= 4000) yp = -0.9549476 * xp ^ 3 - 1.37418593 * xp ^ 2 + 2.09137015 * xp - 0.16748867
+  else yp = 3.0817580 * xp ^ 3 - 5.87338670 * xp ^ 2 + 3.75112997 * xp - 0.37001483
+  Kd = K < 4000 ? 4000 : K
+  xd = -4.6070e9 / Kd ^ 3 + 2.9678e6 / Kd ^ 2 + 0.09911e3 / Kd + 0.244063
+  yd = -3.000 * xd * xd + 2.870 * xd - 0.275
+  f = (K - 4000) / 1000; f = f < 0 ? 0 : f > 1 ? 1 : f
+  x = xp + (xd - xp) * f; y = yp + (yd - yp) * f
+  X = x / y; Z = (1 - x - y) / y
+  r = 3.2404542 * X - 1.5371385 - 0.4985314 * Z; if (r < 0) r = 0
+  g = -0.9692660 * X + 1.8760108 + 0.0415560 * Z; if (g < 0) g = 0
+  b = 0.0556434 * X - 0.2040259 + 1.0572252 * Z; if (b < 0) b = 0
+  mx = r; if (g > mx) mx = g; if (b > mx) mx = b
+  WR = l2s(r / mx); WG = l2s(g / mx); WB = l2s(b / mx)
+}
 function dist(a1, a2, a3, b1, b2, b3) { return sqrt((a1 - b1) ^ 2 + (a2 - b2) ^ 2 + (a3 - b3) ^ 2) }
 function mn(a, b) { return a < b ? a : b }
-function sample(r, g, b, lit,   m, mx, d1, d2, d3, nd, a) {
+# sample colour -> lamp target (T1 T2 T3, Oklab): saturation boost only for colourful samples, max channel >= FLOOR,
+# near-greys become the bulb white at their own colour temperature and the same brightness
+function target(r, g, b,   L, A, B, C, k, mx, c1, c2, c3, K, w) {
+  tolab(r, g, b); L = QL; A = QA; B = QB; C = sqrt(A * A + B * B)
+  k = 1 + (SAT - 1) * smooth(C, CB0, CB1)
+  torgb(L, A * k, B * k); c1 = QR; c2 = QG; c3 = QB2
+  mx = c1; if (c2 > mx) mx = c2; if (c3 > mx) mx = c3
+  if (mx > 0 && mx < FLOOR) { c1 = c1 * FLOOR / mx; c2 = c2 * FLOOR / mx; c3 = c3 * FLOOR / mx }
+  if (mx == 0) { c1 = FLOOR; c2 = FLOOR; c3 = FLOOR }
+  mx = c1; if (c2 > mx) mx = c2; if (c3 > mx) mx = c3
+  tolab(c1, c2, c3); T1 = QL; T2 = QA; T3 = QB
+  K = kclamp(cct(r, g, b)); white(K)
+  tolab(WR * mx / 255, WG * mx / 255, WB * mx / 255)
+  w = 1 - smooth(C, W0, W1)
+  T1 += (QL - T1) * w; T2 += (QA - T2) * w; T3 += (QB - T3) * w
+}
+# follower position -> OR OG OB OK (OK = kelvin if it sits on the white locus within WSEND, else 0)
+function command(L, A, B,   mx, K) {
+  torgb(L, A, B); OR = int(QR + 0.5); OG = int(QG + 0.5); OB = int(QB2 + 0.5); OK = 0
+  mx = OR; if (OG > mx) mx = OG; if (OB > mx) mx = OB
+  if (mx == 0) return
+  K = kclamp(cct(OR, OG, OB)); white(K)
+  tolab(WR * mx / 255, WG * mx / 255, WB * mx / 255)
+  if (sqrt((A - QA) ^ 2 + (B - QB) ^ 2) < WSEND) OK = int(K + 0.5)
+}
+function sample(r, g, b, lit,   d1, d2, d3, nd, a) {
   if (lit < DARK_LIT) {
     lsince = -1
     if (dsince < 0) dsince = now
@@ -170,70 +235,67 @@ function sample(r, g, b, lit,   m, mx, d1, d2, d3, nd, a) {
       if (now - lsince >= LIGHT_HOLD - 1e-9) { dark = 0; sentdark = 0; lsince = -1 }
     } else lsince = -1
   }
-  # target colour: saturation x SAT around grey, max channel >= FLOOR
-  m = (r + g + b) / 3
-  r = m + (r - m) * SAT; g = m + (g - m) * SAT; b = m + (b - m) * SAT
-  r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b
-  mx = r; if (g > mx) mx = g; if (b > mx) mx = b
-  if (mx > 0 && mx < FLOOR) { r = r * FLOOR / mx; g = g * FLOOR / mx; b = b * FLOOR / mx }
-  if (mx == 0) { r = FLOOR; g = FLOOR; b = FLOOR }
-  tolab(r, g, b)
+  target(r, g, b)
   if (havep) {
-    d1 = QL - p1; d2 = QA - p2; d3 = QB - p3; nd = sqrt(d1 * d1 + d2 * d2 + d3 * d3)
-    conf = nd < STABLE
+    d1 = T1 - p1; d2 = T2 - p2; d3 = T3 - p3; nd = sqrt(d1 * d1 + d2 * d2 + d3 * d3)
     if (haved && d1 * e1 + d2 * e2 + d3 * e3 < 0) { a = mn(nd, sqrt(e1 * e1 + e2 * e2 + e3 * e3)); if (a > FLICK_MIN) R += a }
     e1 = d1; e2 = d2; e3 = d3; haved = 1
   }
-  p1 = QL; p2 = QA; p3 = QB; havep = 1; t1 = QL; t2 = QA; t3 = QB; havet = 1
-  if (!havem) { m1 = QL; m2 = QA; m3 = QB; havem = 1 }
+  if (!havea || dist(T1, T2, T3, n1, n2, n3) > SETTLE_R) { n1 = T1; n2 = T2; n3 = T3; anct = now; havea = 1 }
+  p1 = T1; p2 = T2; p3 = T3; havep = 1; t1 = T1; t2 = T2; t3 = T3; havet = 1
+  if (!havem) { m1 = T1; m2 = T2; m3 = T3; havem = 1 }
   else {
     a = now - mt; if (a < 0.05) a = 0.05; if (a > 1) a = 1; a = 1 - exp(-a / TAU_M)
-    m1 += (QL - m1) * a; m2 += (QA - m2) * a; m3 += (QB - m3) * a
+    m1 += (T1 - m1) * a; m2 += (T2 - m2) * a; m3 += (T3 - m3) * a
   }
   mt = now
 }
-function send(r, g, b, d) { printf "%d %d %d %d\n", r, g, b, d; fflush(); lastt = now; nsent++ }
-function tick(   g1, g2, g3, tau, dd, gap, e, a) {
+function send(r, g, b, d, k) { printf "%d %d %d %d %d\n", r, g, b, d, k; fflush(); lastt = now; nsent++ }
+function tick(   g1, g2, g3, tau, dd, gap, e, a, settled) {
   now += TICK
   R *= exp(-TICK / FLICK_TAU)
   flk = (R > FLICK_ON || (flk && R > FLICK_OFF))
-  if (dark) { g1 = WL; g2 = WA; g3 = WB; tau = TAU_DARK }
+  settled = (havea && now - anct >= SETTLE - 1e-9)
+  if (dark) { g1 = WL; g2 = WA; g3 = WB0; tau = TAU_DARK }
   else if (!havet) return
-  else if (flk) { g1 = m1; g2 = m2; g3 = m3; tau = TAU_FLICK }
+  else if (flk && !settled) { g1 = m1; g2 = m2; g3 = m3; tau = TAU_FLICK }
   else { g1 = t1; g2 = t2; g3 = t3; tau = TAU_FAST }
   if (!havex) { x1 = g1; x2 = g2; x3 = g3; havex = 1 }
   dd = dist(g1, g2, g3, x1, x2, x3)
-  if (dark || dd > DB_OUT) moving = 1
+  if (dark || dd > DB_OUT || (settled && dd > DB_IN)) moving = 1
   else if (dd < DB_IN) moving = 0
+  if (!moving && dd >= DB_IN) { if (away < 0) away = now; else if (now - away >= HOLD_MAX - 1e-9) moving = 1 }
+  if (moving) away = -1
   if (moving) { a = 1 - exp(-TICK / tau); x1 += (g1 - x1) * a; x2 += (g2 - x2) * a; x3 += (g3 - x3) * a }
   gap = now - lastt
-  if (dark && dist(x1, x2, x3, WL, WA, WB) < 0.03) {
-    if ((!sentdark && gap >= GAP_BIG) || gap >= KEEP) { sentdark = 1; s1 = x1; s2 = x2; s3 = x3; havel = 1; send(0, 0, 0, 1) }
+  if (dark && dist(x1, x2, x3, WL, WA, WB0) < 0.03) {
+    if ((!sentdark && gap >= GAP_BIG) || gap >= KEEP) { sentdark = 1; s1 = x1; s2 = x2; s3 = x3; havel = 1; send(0, 0, 0, 1, 0) }
     return
   }
   e = havel ? dist(x1, x2, x3, s1, s2, s3) : 99
   if ((gap >= GAP_CUT && e >= DE_CUT) || (gap >= GAP_BIG && e >= DE_BIG) || (gap >= GAP_SMALL && e >= DE_SMALL) || gap >= KEEP) {
     s1 = x1; s2 = x2; s3 = x3; havel = 1; sentdark = 0
-    torgb(x1, x2, x3); send(int(QR), int(QG), int(QB2), 0)
+    command(x1, x2, x3); send(OR, OG, OB, 0, OK)
   }
 }
 BEGIN {
-  TICK = 0.1; SAT = 1.5; FLOOR = 64; DARKBRI = 13
+  TICK = 0.1; SAT = 1.5; FLOOR = 64; CB0 = 0.02; CB1 = 0.06; W0 = 0.02; W1 = 0.045; WSEND = 0.02; KMIN = 2700; KMAX = 6500
   TAU_FAST = 0.08; TAU_FLICK = 2.0; TAU_DARK = 0.5; TAU_M = 3.0
-  STABLE = 0.05; DB_OUT = 0.07; DB_IN = 0.015; FLICK_TAU = 4.0; FLICK_ON = 0.04; FLICK_OFF = 0.02; FLICK_MIN = 0.01
+  DB_OUT = 0.07; DB_IN = 0.015; SETTLE = 0.6; SETTLE_R = 0.04; HOLD_MAX = 1.5
+  FLICK_TAU = 4.0; FLICK_ON = 0.04; FLICK_OFF = 0.02; FLICK_MIN = 0.01
   DARK_LIT = 0.05; LIGHT_LIT = 0.08; DARK_HOLD = 1.2; LIGHT_HOLD = 0.3
   GAP_CUT = 0.4; DE_CUT = 0.10; GAP_BIG = 0.6; DE_BIG = 0.04; GAP_SMALL = 1.2; DE_SMALL = 0.02; KEEP = 30
   # warm 5 %: 2700 K-ish hue (255,169,87) at brightness 13/255
-  tolab(13, 8.6156863, 4.4352941); WL = QL; WA = QA; WB = QB
-  now = 0; lastt = -99; dsince = -1; lsince = -1
+  tolab(13, 8.6156863, 4.4352941); WL = QL; WA = QA; WB0 = QB
+  now = 0; lastt = -99; dsince = -1; lsince = -1; away = -1
 }
 $1 == "T" { tick(); next }
 $1 == "S" && NF >= 5 { sample($2, $3, $4, $5); next }
-$1 == "Z" { dark = 1; dsince = now; x1 = WL; x2 = WA; x3 = WB; havex = 1; if (!sentdark) { sentdark = 1; s1 = WL; s2 = WA; s3 = WB; havel = 1; send(0, 0, 0, 1) } next }
+$1 == "Z" { dark = 1; dsince = now; x1 = WL; x2 = WA; x3 = WB0; havex = 1; if (!sentdark) { sentdark = 1; s1 = WL; s2 = WA; s3 = WB0; havel = 1; send(0, 0, 0, 1, 0) } next }
 '
 
 send() {
-  body="{\"r\":$1,\"g\":$2,\"b\":$3,\"dark\":$4}"
+  body="{\"r\":$1,\"g\":$2,\"b\":$3,\"dark\":$4,\"k\":$5}"
   printf 'POST /api/webhook/%s HTTP/1.1\r\nHost: %s:%s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \
     "$HOOK" "$HA_HOST" "$HA_PORT" ${#body} "$body" | toybox nc -w 2 "$HA_HOST" "$HA_PORT" >/dev/null 2>&1
 }
@@ -302,12 +364,12 @@ capture_loop() {
 
 ticker() { while kill -0 "$MAIN" 2>/dev/null; do echo T; sleep 0.1; done; }
 
-# smoothed "r g b dark" lines -> the webhook (digits only, one POST each)
+# smoothed "r g b dark k" lines -> the webhook (digits only, one POST each)
 sender() {
-  while read -r r g b d; do
+  while read -r r g b d k; do
     kill -0 "$MAIN" 2>/dev/null || exit 0
-    case "$r$g$b$d" in ''|*[!0-9]*) continue ;; esac
-    send "$r" "$g" "$b" "$d"
+    case "$r$g$b$d$k" in ''|*[!0-9]*) continue ;; esac
+    send "$r" "$g" "$b" "$d" "$k"
   done
 }
 

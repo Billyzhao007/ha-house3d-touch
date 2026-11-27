@@ -377,6 +377,12 @@ export function watchSun(cb, { interval = 5000 } = {}) {
 /** The live Home Assistant state of an entity, or null. */
 export const entityState = (entity) => getHass()?.states?.[entity] || null;
 
+/** house3d: the HA device model behind an entity ('' if unknown), e.g. to spot IKEA KAJPLATS bulbs. */
+export function deviceModel(entity) {
+  const hass = getHass();
+  return hass?.devices?.[hass?.entities?.[entity]?.device_id]?.model || '';
+}
+
 /** Calls a media_player service on an entity (volume, mute, source, sound mode, play/pause…). */
 export async function mediaCall(entity, service, data = {}) {
   const hass = getHass();

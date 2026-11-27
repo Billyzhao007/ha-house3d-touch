@@ -17,15 +17,17 @@ Without adb (or with --skip-adb) the TV-side steps are skipped and the rest stil
   2. Stop a watcher already running (the keeper restarts it with this setup), push the TV script (default
      tools/onn/topcolor_v2.sh, --script for another, e.g. v1 tools/onn/topcolor.sh) to /data/local/tmp/,
      run its `probe` while the screen is awake (v2), and test `sh <script> once`.
-  3. Helpers: input_boolean.<slug>_backlight_follows, input_number.<slug>_colour_interval (0-10 s) and
-     input_number.<slug>_colour_band (5-50 %).
+  3. Helpers: input_boolean.<slug>_backlight_follows, input_number.<slug>_colour_interval (0-10 s),
+     input_number.<slug>_colour_band (5-50 %), input_select.<slug>_backlight_target (colour lights; the
+     configured lamp selected: swap it in the dashboard) and input_select.<slug>_colour_fade (100 / 250 / 500 ms, default 250).
   4. A random webhook id (kept on re-runs).
-  5. Automations "<name>: backlight follows the picture" (webhook -> lamp, mode restart, each colour applied
-     as it arrives, NO native `transition`: script.turn_on of script.lamp_step_<lamp object id> with
-     {entity, hs, brightness, transition: 0, trusted: false} when that per-lamp restart-mode step script
-     exists, else light.turn_on hs_color + brightness; dark = 2700 K at 13/255) and "<name>: colour watcher
-     keeper" (androidtv.adb_command: writes the helpers to /data/local/tmp/topcolor.conf and starts the
-     script if its pid is dead, only while the TV is on; mode queued).
+  5. Automations "<name>: backlight follows the picture" (webhook -> the light in the target helper, read
+     for every colour; mode restart; see follow_actions for the routing: its script.lamp_step_<lamp> if any,
+     script.light_soft_fade_step for an IKEA KAJPLATS, else light.turn_on with the fade; a KAJPLATS gets a
+     guarded 0.4 s fade through its step script and never a native transition from light.turn_on, other step
+     scripts get transition 0) and "<name>: colour watcher keeper" (androidtv.adb_command: writes the helpers
+     to /data/local/tmp/topcolor.conf and starts the script if its pid is dead, only while the TV is on;
+     mode queued).
   6. script.<slug>_volume_step (field `steps`, any sign; |steps| presses through the chosen route).
   7. The dashboard plan (lovelace "house3d-data", key house3d_plan): on the TV item `remote`, `volumeScript`
      and `tvColour: {interval, band, light}`; on the lamp item `follow`. Re-read just before writing, only
@@ -63,6 +65,7 @@ TV_DIR = "/data/local/tmp"
 PID = TV_DIR + "/topcolor.pid"
 CONF = TV_DIR + "/topcolor.conf"
 PLAN_STORE = "house3d-data"
+KAJ_FADE = 0.25  # s: the shortest fade a KAJPLATS step gets (an instant change overshoots its brightness)
 ROUTES = {
     "tv": "the TV media_player's volume_up / volume_down",
     "soundbar": "the soundbar media_player (volume_set from its level when known, else volume_up / down)",
@@ -85,6 +88,8 @@ def names(slug):
         "follows": f"input_boolean.{slug}_backlight_follows",
         "interval": f"input_number.{slug}_colour_interval",
         "band": f"input_number.{slug}_colour_band",
+        "target": f"input_select.{slug}_backlight_target",
+        "fade": f"input_select.{slug}_colour_fade",
         "follow_id": f"house3d_tv_{slug}_follow",
         "keeper_id": f"house3d_tv_{slug}_keeper",
         "volume": f"{slug}_volume_step",  # script object id
@@ -431,44 +436,66 @@ HS_TEMPLATE = ("{% set r = trigger.json.r | int(0) / 255 %}{% set g = trigger.js
                "{{ [h | round(1), ((d / mx * 100) if mx > 0 else 0) | round(1)] }}")
 
 
-def brightness_template(floor):
-    return "{{ [" + str(int(floor)) + ", [trigger.json.r | int(0), trigger.json.g | int(0), trigger.json.b | int(0)] | max] | max }}"
+def follow_actions(target, fade, floor=13):
+    """The follow automation's actions: the lamp is picked when each colour arrives, from the input_select `target`.
+    Payload {r, g, b, dark, k}: dark=1 -> 2700 K at 13/255; k > 0 (a near-neutral picture) -> white k K; else hs.
+    Kelvins are clamped to the lamp's min/max_color_temp_kelvin. Brightness = the brightest channel, floor `floor`.
+    Routing, per lamp:
+      1. script.lamp_step_<object id> exists (a per-lamp restart-mode step script) -> script.turn_on it
+      2. an IKEA KAJPLATS (device model) and script.light_soft_fade_step exists -> script.turn_on that
+      3. else light.turn_on, with transition = input_number `fade` ms / 1000 when above 0 (never for a KAJPLATS).
+    Steps get {entity, hs | kelvin, brightness, transition, trusted: false}. transition is 0 except for a KAJPLATS:
+    an instant change makes one overshoot to about twice the brightness for 0.5-1 s, so it gets max(0.4 s, fade) and
+    the step script (kaj_tr / kaj_bri) keeps that fade only on green-safe paths. Tapo (L530) ignores transitions."""
+    hs = HS_TEMPLATE
+    return [
+        {"variables": {
+            "e": "{{ states('" + target + "') }}",
+            "fade": "{{ ((states('" + fade + "') | regex_replace('[^0-9]', '') | int(250)) / 1000) | round(3) }}",  # '100 ms' | '250 ms' | '500 ms'
+            "dark": "{{ trigger.json.dark | int(0) == 1 }}",
+            "k": "{{ trigger.json.get('k', 0) | int(0) }}",
+            "bri": "{{ [" + str(int(floor)) + ", [trigger.json.r | int(0), trigger.json.g | int(0), trigger.json.b | int(0)] | max] | max }}",
+            "lo": "{{ state_attr(e, 'min_color_temp_kelvin') | int(0) }}",
+            "hi": "{{ state_attr(e, 'max_color_temp_kelvin') | int(0) }}",
+            "hs": hs,
+            "v": ("{% if dark or k > 0 %}{% set kk = " + str(DARK["kelvin"]) + " if dark else k %}"
+                  "{% if lo > 0 %}{% set kk = [kk, lo] | max %}{% endif %}{% if hi > 0 %}{% set kk = [kk, hi] | min %}{% endif %}"
+                  "{{ {'kelvin': kk, 'brightness': " + str(DARK["brightness"]) + " if dark else bri} }}"
+                  "{% else %}{{ {'hs': hs, 'brightness': bri} }}{% endif %}"),
+            "step": "{{ 'script.lamp_step_' ~ (e.split('.')[1] if '.' in e else 'none') }}",
+            "kaj": "{{ 'KAJPLATS' in (device_attr(device_id(e), 'model') or '') | upper }}",
+            "tr": "{{ ([" + str(KAJ_FADE) + ", fade] | max) if kaj else 0 }}",
+            "sv": "{{ dict(v, entity=e, transition=tr, trusted=false) }}",
+            "ld": ("{% set d = {'color_temp_kelvin': v.kelvin, 'brightness': v.brightness} if 'kelvin' in v "
+                   "else {'hs_color': v.hs, 'brightness': v.brightness} %}{{ dict(d, transition=fade) if fade > 0 and not kaj else d }}"),
+        }},
+        {"condition": "template", "value_template": "{{ e.startswith('light.') }}"},
+        {"choose": [
+            {"conditions": [{"condition": "template", "value_template": "{{ states(step) in ['on', 'off'] }}"}],
+             "sequence": [{"action": "script.turn_on", "target": {"entity_id": "{{ step }}"}, "data": {"variables": "{{ sv }}"}}]},
+            {"conditions": [{"condition": "template", "value_template": "{{ kaj and states('script.light_soft_fade_step') in ['on', 'off'] }}"}],
+             "sequence": [{"action": "script.turn_on", "target": {"entity_id": "script.light_soft_fade_step"}, "data": {"variables": "{{ sv }}"}}]},
+        ], "default": [{"action": "light.turn_on", "target": {"entity_id": "{{ e }}"}, "data": "{{ ld }}"}]},
+    ]
 
 
-def lamp_actions(tv, step):
-    """(dark action, colour action). `step` = the lamp's restart-mode step script (script.lamp_step_<lamp>) or None.
-    Never a native transition: the step script gets transition 0, light.turn_on none."""
-    light = tv["light"]
-    bri = brightness_template(tv.get("min_brightness", 13))
-    if step:
-        def call(variables):  # script.turn_on never queues; the restart-mode step script lets the newest step win
-            return {"action": "script.turn_on", "target": {"entity_id": step},
-                    "data": {"variables": dict({"entity": light}, **variables, transition=0, trusted=False)}}
-        return call({"kelvin": DARK["kelvin"], "brightness": DARK["brightness"]}), call({"hs": HS_TEMPLATE, "brightness": bri})
-    return ({"action": "light.turn_on", "target": {"entity_id": light},
-             "data": {"color_temp_kelvin": DARK["kelvin"], "brightness": DARK["brightness"]}},
-            {"action": "light.turn_on", "target": {"entity_id": light}, "data": {"hs_color": HS_TEMPLATE, "brightness": bri}})
-
-
-def follow_automation(tv, hook, step):
+def follow_automation(tv, hook):
     n = names(tv["slug"])
-    dark, colour = lamp_actions(tv, step)
-    how = f"through script.turn_on {step} (restart mode, transition 0)" if step else "with light.turn_on (hs_color + brightness)"
     return {
         "id": n["follow_id"],
         "alias": f"{tv['name']}: backlight follows the picture",
         "description": (f"{marker(tv['slug'])} Made by House 3D's tools/tv_setup.py. The colour watcher on the TV posts "
-                        f"{{r,g,b,dark}} to this webhook; while {n['follows']} is on, {tv['light']} takes each colour as it "
-                        f"arrives, {how}; a dark picture is a warm 5 %. Mode restart: the newest colour wins. No native "
-                        "`transition` on purpose: some bulbs flash wrong colours during one and Tapo bulbs ignore it."),
+                        f"{{r,g,b,dark,k}} to this webhook; while {n['follows']} is on, the light chosen in {n['target']} "
+                        "takes each colour as it arrives: through its script.lamp_step_<lamp> if there is one, through "
+                        "script.light_soft_fade_step for an IKEA KAJPLATS, else light.turn_on with the fade in "
+                        f"{n['fade']}. k > 0 = a white at k K; dark = 2700 K at 13/255. Mode restart: the newest colour wins. "
+                        "A KAJPLATS gets max(0.4 s, fade) through its step script, which keeps the fade only on green-safe "
+                        "paths (an instant change overshoots its brightness); other step scripts get transition 0 (Tapo "
+                        "ignores transitions); a KAJPLATS never gets a native transition from light.turn_on."),
         "mode": "restart",
         "triggers": [{"trigger": "webhook", "webhook_id": hook, "allowed_methods": ["POST"], "local_only": True}],
         "conditions": [{"condition": "state", "entity_id": n["follows"], "state": "on"}],
-        "actions": [
-            {"choose": [{"conditions": [{"condition": "template", "value_template": "{{ trigger.json.dark | int(0) == 1 }}"}],
-                         "sequence": [dark]}],
-             "default": [colour]},
-        ],
+        "actions": follow_actions(n["target"], n["fade"], tv.get("min_brightness", 13)),
     }
 
 
@@ -512,7 +539,15 @@ def volume_script(tv):
 HELPERS = {
     "interval": {"min": 0, "max": 10, "step": 0.5, "mode": "slider", "unit_of_measurement": "s", "icon": "mdi:timer-outline"},
     "band": {"min": 5, "max": 50, "step": 5, "mode": "slider", "unit_of_measurement": "%", "icon": "mdi:border-top-variant"},
+    "fade": {"options": ["100 ms", "250 ms", "500 ms"], "icon": "mdi:transition"},
 }
+
+
+def colour_lights(ha, first=None):
+    """Colour-capable lights that are not groups, `first` first: the backlight target's options."""
+    out = [eid for eid, s in sorted(ha.states().items()) if eid.startswith("light.") and colour_light(s)
+           and "entity_id" not in (s.get("attributes") or {})]
+    return ([first] if first else []) + [e for e in out if e != first]
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -575,7 +610,7 @@ def plan_edits(ha, plan, tv):
             put(tv_item, "remote", tv["remote"])
         put(tv_item, "volumeScript", f"script.{n['volume']}")
         if tv.get("light"):
-            tc = {"interval": n["interval"], "band": n["band"]}
+            tc = {"interval": n["interval"], "band": n["band"], "target": n["target"], "fade": n["fade"]}
             if light_item:
                 tc["light"] = light_item["id"]
             put(tv_item, "tvColour", tc)
@@ -822,18 +857,17 @@ def normalise(tv, ha, args):
     return tv, probs, warns
 
 
-def lamp_step_script(ha, light):
-    """script.lamp_step_<lamp object id> if it exists and takes the step variables (entity, hs | kelvin, brightness,
-    transition, trusted); else None."""
-    oid = "lamp_step_" + light.split(".", 1)[1]
-    sid = "script." + oid
-    if sid not in ha.states():
-        return None
-    cfg = ha.script(oid) or {}
-    fields = set((cfg.get("fields") or {}).keys())
-    if fields and not {"entity", "hs", "brightness"} <= fields:
-        return None
-    return sid
+def light_model(ha, eid):
+    """The HA device model of an entity ('' if unknown); the follow automation reads the same at run time."""
+    dev = (ha.registry().get(eid) or {}).get("device_id")
+    if not dev:
+        return ""
+    if getattr(ha, "_devices", None) is None:
+        try:
+            ha._devices = {d["id"]: d for d in ha.ws.call({"type": "config/device_registry/list"})}
+        except RuntimeError:
+            ha._devices = {}
+    return (ha._devices.get(dev) or {}).get("model") or ""
 
 
 def check_mine(cfg, slug, what):
@@ -954,6 +988,22 @@ def add_one(ha, args, tv):
                 steps.add(f"create helper {eid} ('{spec['name']}', {spec['min']}-{spec['max']} {spec['unit_of_measurement']}, "
                           f"step {spec['step']}) and set it to {val}",
                           lambda eid=eid, spec=spec, val=val: create_helper(ha, "input_number", eid, spec, val))
+        # which lamp follows: swapped in the dashboard (or HA); the follow automation reads it for every colour
+        eid = n["target"]
+        if eid in st:
+            steps.add(f"helper {eid} exists (now {st[eid]['state']}), kept")
+        else:
+            spec = {"name": f"{tv['name']} backlight target", "options": colour_lights(ha, tv["light"]), "icon": "mdi:lightbulb-auto"}
+            steps.add(f"create helper {eid} ('{spec['name']}', {len(spec['options'])} colour lights) and select {tv['light']}",
+                      lambda eid=eid, spec=spec: create_helper(ha, "input_select", eid, spec, tv["light"]),
+                      [", ".join(spec["options"])])
+        eid = n["fade"]
+        if eid in st:
+            steps.add(f"helper {eid} exists (now {st[eid]['state']}), kept")
+        else:
+            spec = dict(HELPERS["fade"], name=f"{tv['name']} colour fade")
+            steps.add(f"create helper {eid} ('{spec['name']}', 100 / 250 / 500 ms: the native fade for light.turn_on lamps; a KAJPLATS "
+                      "step gets max(0.25 s, it)) and select 250 ms", lambda eid=eid, spec=spec: create_helper(ha, "input_select", eid, spec, "250 ms"))
 
     # 4-5. webhook + automations
     follow_cfg = ha.automation(n["follow_id"]) if watcher else None
@@ -973,16 +1023,22 @@ def add_one(ha, args, tv):
                 print("  " + why)
                 return False
         steps.add("webhook id: " + ("a new random one (tv_colour_ + 32 hex characters)" if new_hook else "kept from the earlier setup"))
-        step = lamp_step_script(ha, tv["light"])
-        fa = follow_automation(tv, hook, step)
+        fa = follow_automation(tv, hook)
         ka = keeper_automation(tv, hook)
         shown_fa = json.loads(json.dumps(fa).replace(hook, "<webhook id>"))
         shown_ka = json.loads(json.dumps(ka).replace(hook, "<webhook id>"))
-        steps.add(f"{'update' if follow_cfg else 'create'} automation '{fa['alias']}' (id {fa['id']}): webhook -> "
-                  + (f"script.turn_on {step} {{entity, hs, brightness, transition: 0, trusted: false}}" if step
-                     else "light.turn_on hs_color + brightness (no step script)")
-                  + f" for {tv['light']} while {n['follows']} is on; mode restart, no native transition; dark = "
-                  f"{DARK['kelvin']} K at {DARK['brightness']}/255; brightness floor {tv['min_brightness']}",
+        def route(e):
+            kaj = "KAJPLATS" in light_model(ha, e).upper()
+            step = "script.lamp_step_" + e.split(".", 1)[1]
+            how = f"script.turn_on {step}" if step in st else "script.turn_on script.light_soft_fade_step" \
+                if kaj and "script.light_soft_fade_step" in st else None
+            if how:
+                return how + (f", KAJPLATS: transition max({KAJ_FADE} s, fade)" if kaj else ", transition 0")
+            return "light.turn_on, no transition (KAJPLATS)" if kaj else "light.turn_on + the fade helper"
+        steps.add(f"{'update' if follow_cfg else 'create'} automation '{fa['alias']}' (id {fa['id']}): webhook -> the light in "
+                  f"{n['target']} (now {tv['light']}: {route(tv['light'])}) while {n['follows']} is on; hs, or a white "
+                  f"when the payload has k; mode restart; dark = {DARK['kelvin']} K at {DARK['brightness']}/255; "
+                  f"brightness floor {tv['min_brightness']}",
                   lambda: ha.rest("POST", f"/api/config/automation/config/{fa['id']}", fa), show_config(shown_fa, args.show_config))
         # built when it runs: the probe (step 2) may change MODE / FLIP
         steps.add(f"{'update' if keeper_cfg else 'create'} automation '{ka['alias']}' (id {ka['id']}): while "
@@ -1093,7 +1149,9 @@ def create_helper(ha, domain, eid, spec, value=None):
         raise RuntimeError(f"HA created {got or item['id']} instead of {eid} (an old entity with that id?); "
                            "remove it in Settings -> Entities and run again")
     ha.ws.call({"type": f"{domain}/update", f"{domain}_id": item["id"], **spec})  # the friendly name
-    if value is not None:
+    if value is not None and domain == "input_select":
+        ha.service(domain, "select_option", {"option": value}, {"entity_id": eid})
+    elif value is not None:
         ha.service(domain, "set_value", {"value": value}, {"entity_id": eid})
     return f"created {eid}"
 
@@ -1308,7 +1366,8 @@ def cmd_remove(ha, args):
             print("  " + why)
             return 1
         steps.add(f"delete script.{n['volume']}", lambda: ha.rest("DELETE", f"/api/config/script/config/{n['volume']}"))
-    for domain, eid in [("input_boolean", n["follows"]), ("input_number", n["interval"]), ("input_number", n["band"])]:
+    for domain, eid in [("input_boolean", n["follows"]), ("input_number", n["interval"]), ("input_number", n["band"]),
+                        ("input_select", n["target"]), ("input_select", n["fade"])]:
         if eid not in st:
             continue
         uid = (ha.registry().get(eid) or {}).get("unique_id")

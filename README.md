@@ -130,8 +130,9 @@ python3 tools/tv_setup.py remove <slug> --apply     # undoes it, stops the scrip
 Nothing changes without `--apply`. The default is a dry run that prints every change first. For
 each TV, `add` checks ADB, pushes the script (`tools/onn/topcolor_v2.sh`; `--script` picks another)
 to `/data/local/tmp/` and tests it. It then creates the helpers `input_boolean.<slug>_backlight_follows`,
-`input_number.<slug>_colour_interval` and `<slug>_colour_band`, a random webhook id, and two
-automations. "Backlight follows the picture" colours the lamp from the webhook. "Colour watcher
+`input_number.<slug>_colour_interval` and `<slug>_colour_band`, `input_select.<slug>_backlight_target`
+(which light follows) and `input_select.<slug>_colour_fade (100 / 250 / 500 ms, default 250; set in HA, not the dashboard)`, a random webhook id, and two
+automations. "Backlight follows the picture" colours the target lamp from the webhook. "Colour watcher
 keeper" restarts the script over ADB after a reboot while the TV is on, and passes it the helpers.
 It also creates `script.<slug>_volume_step` and links everything in the dashboard. Without a lamp,
 it skips the watcher and only sets up the remote and volume. Settings stay in
@@ -161,12 +162,24 @@ that TV's own switch and helpers ([plan format](docs/plan-format.md)). The tool 
 plan again just before writing, and stops if it changed meanwhile. The previous plan stays in
 `house3d_plan_prev`.
 
-**No native transitions.** The follow automation applies each colour as soon as it arrives:
-`light.turn_on` with `hs_color` and `brightness`, mode `restart`, and no `transition`. Some bulbs
-show the wrong colour partway through a native fade (an IKEA KAJPLATS turns reds and oranges
-green), and TP-Link Tapo bulbs ignore it. The v2 script already eases between colours on the TV.
-If a per-lamp restart-mode step script `script.lamp_step_<lamp>` exists, the automation calls
-that instead, with `transition: 0`.
+**Swapping the light that follows.** "Light that follows" in the TV sheet lists the plan's colour
+lamps and sets the target helper; the automation reads it for every colour, so a swap needs no
+edit in HA. The "Follow the TV picture" switch moves to the lamp that follows now. When the picture
+is near-neutral (sky, white walls) the v2 script can send `k`, a colour temperature; the lamp then
+shows that white, clamped to its own range.
+
+**Transitions, per lamp.** The automation picks the lamp's route when each colour arrives (mode
+`restart`, so the newest colour wins; the v2 script already eases between colours on the TV):
+- A per-lamp restart-mode step script `script.lamp_step_<lamp>`, if it exists. It gets
+  `transition: 0`, except on an IKEA KAJPLATS.
+- An IKEA KAJPLATS without one goes through `script.light_soft_fade_step`, if you have one.
+  A KAJPLATS turns reds and oranges green partway through a native fade, and an instant change
+  makes it overshoot to about twice the brightness for half a second. So it gets a short fade
+  (0.4 s, or the fade helper if longer) through the step script, which keeps it only where it is
+  safe. `light.turn_on` never sends a KAJPLATS a transition.
+- Any other lamp: `light.turn_on` with `hs_color` (or `color_temp_kelvin`) and `brightness`, and
+  the "Fade" from the TV sheet (Off / 150 / 300 ms) as its `transition`. TP-Link Tapo bulbs ignore
+  transitions anyway.
 
 ## Credits
 

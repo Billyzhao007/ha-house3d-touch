@@ -8,7 +8,7 @@ import { MODE_COLORS } from '../three/ac.js';
 import { AC_SWINGS } from '../store.js';
 import { haptic, isPhone } from '../bridge.js';
 import { isLinked } from '../config.js';
-import { entityState, mediaCall, serviceCall } from '../ha.js';
+import { entityState, mediaCall, serviceCall, deviceModel } from '../ha.js';
 import { shortLeft, longLeft, spoken } from '../timers.js';
 import { kioskWanted } from '../kiosk.js';
 import { layoutPin, setLayoutPin, gfx, setGfx, resetGfx, GFX_PRESETS, gfxCustomised, applyUiPrefs } from '../prefs.js';
@@ -677,18 +677,70 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   // house3d: the TV backlight follows the top of the picture (tools/onn/topcolor.sh on the Onn):
   // its switch, and the two helpers the script reads (how often it samples, how tall the top band is).
   // The "Onn topcolor keeper" automation passes them on to the TV while it is on.
-  // The TV item's `tvColour: { interval, band, light }` (written by tools/tv_setup.py) names its helpers and the
-  // plan id of its lamp (whose `follow` is the switch); without it, these helpers and the first lamp with `follow`.
-  const TV_COLOUR = { interval: 'input_number.tv_colour_interval', band: 'input_number.tv_colour_band' };
+  // The TV item's `tvColour: { interval, band, light, target, fade }` (written by tools/tv_setup.py) names its helpers
+  // and the plan id of its lamp (whose `follow` is the switch); without it, these helpers and the first lamp with `follow`.
+  // `target` is an input_select of light entity ids: the follow automation reads it for every colour, so picking a
+  // lamp here swaps which light follows. `fade` (ms) is a native fade for lamps without a step script that are not
+  // KAJPLATS; step scripts get none (Tapo ignores it), a KAJPLATS a guarded 0.4 s through its step script.
+  const TV_COLOUR = { interval: 'input_number.tv_colour_interval', band: 'input_number.tv_colour_band',
+    target: 'input_select.tv_backlight_target', fade: 'input_select.tv_colour_fade' };
+  const tvColourIds = (tv) => (tv?.tvColour ? { ...tv.tvColour } : { ...TV_COLOUR });
+  const tvFollower = (tv) => (tv?.tvColour ? config.lights.find((l) => l.id === tv.tvColour.light && l.follow) : config.lights.find((l) => l.follow));
+  const colourLamps = () => config.lights.filter((l) => (l.capabilities || []).includes('color') && l.link?.service === 'homeassistant' && String(l.link.id || '').startsWith('light.'));
+  const stepsOnly = (eid) => Boolean(entityState(`script.lamp_step_${String(eid).split('.')[1]}`)) || /KAJPLATS/i.test(deviceModel(eid));
+  // the follow switch on a lamp's sheet: the TV whose target is this lamp now; the plan's `follow` lamp of a TV with
+  // a target helper loses it once another lamp is picked (other `follow` uses stay)
+  function followSwitchFor(cfg) {
+    let claimed = false;
+    for (const tv of config.lights) {
+      if (tv.type !== 'tv') continue;
+      const f = tvFollower(tv);
+      const target = entityState(tvColourIds(tv).target)?.state;
+      if (!f || !target) continue;
+      if (target === cfg.link?.id) return f.follow;
+      if (f.id === cfg.id) claimed = true;
+    }
+    return claimed ? null : cfg.follow || null;
+  }
   function tvColourSection(tv) {
-    const tc = tv?.tvColour;
-    const ids = tc ? { interval: tc.interval, band: tc.band } : TV_COLOUR;
+    const ids = tvColourIds(tv);
     if (!entityState(ids.interval) && !entityState(ids.band)) return null;
-    const follower = tc ? config.lights.find((l) => l.id === tc.light && l.follow) : config.lights.find((l) => l.follow);
+    const follower = tvFollower(tv);
     const set = (eid, value) => serviceCall('input_number', 'set_value', { value }, eid).catch((e) => toast(e.message || String(e)));
+    const lampName = (eid) => config.lights.find((l) => l.link?.id === eid)?.name || entityState(eid)?.attributes?.friendly_name || eid;
+    const targetNow = () => (entityState(ids.target) ? entityState(ids.target).state : null);
+    const followName = h('b');
     const followBtn = follower ? h('button.disp-toggle', {
       onclick: (e) => { haptic('tick'); e.currentTarget.classList.toggle('on'); serviceCall('input_boolean', 'toggle', {}, follower.follow).catch((er) => toast(er.message || String(er))); },
-    }, h('span.disp-knob'), h('span', h('b', `${follower.name} follows the picture`), h('small', 'takes the colour of the top of the screen'))) : null;
+    }, h('span.disp-knob'), h('span', followName, h('small', 'takes the colour of the top of the screen'))) : null;
+    // which light follows: options the helper lacks are added first
+    const pick = async (eid) => {
+      const opts = entityState(ids.target)?.attributes?.options || [];
+      try {
+        if (!opts.includes(eid)) await serviceCall('input_select', 'set_options', { options: [...opts, eid] }, ids.target);
+        await serviceCall('input_select', 'select_option', { option: eid }, ids.target);
+      } catch (e) { toast(e.message || String(e)); }
+    };
+    const targetLabel = h('div.field-label', h('span', 'Light that follows'));
+    const targetRow = h('div.tv-target');
+    let targetShown = null;
+    const drawTarget = () => {
+      const cur = targetNow();
+      targetLabel.style.display = targetRow.style.display = cur == null ? 'none' : '';
+      const lamps = colourLamps();
+      const key = JSON.stringify([cur, lamps.map((l) => [l.id, l.name])]);
+      if (cur == null || key === targetShown) return;
+      targetShown = key;
+      const choices = lamps.filter((l, i) => lamps.findIndex((m) => m.link.id === l.link.id) === i).map((l) => [l.link.id, l.name]);
+      if (!choices.some(([e]) => e === cur)) choices.push([cur, lampName(cur)]);
+      if (choices.length <= 4) {
+        targetRow.replaceChildren(h('div.disp-seg', ...choices.map(([e, name]) => h(`button.pill${e === cur ? '.on' : ''}`, { onclick: () => { haptic('tick'); pick(e); } }, name))));
+      } else {
+        const sel = h('select.media-select', { 'aria-label': 'Light that follows', onchange: () => pick(sel.value) }, ...choices.map(([e, name]) => h('option', { value: e }, name)));
+        sel.value = cur;
+        targetRow.replaceChildren(sel);
+      }
+    };
     const choice = (eid, options) => {
       const row = h('div.disp-seg');
       let shown = null;
@@ -702,9 +754,12 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     };
     const every = choice(ids.interval, [[0, 'Fastest'], [0.5, '0.5 s'], [1, '1 s'], [2, '2 s'], [5, '5 s']]);
     const band = choice(ids.band, [[10, '10 %'], [15, '15 %'], [25, '25 %'], [40, '40 %']]);
+    const fade = choice(ids.fade, [[0, 'Off'], [150, '150 ms'], [300, '300 ms']]);
+    const fadeLabel = h('div.field-label', h('span', 'Fade'));
+    const fadeNote = h('p.timer-note', 'This lamp can’t fade; steps only.');
     const everyLabel = h('span');
     const bandLabel = h('span');
-    const el = h('div.tv-colour', followBtn,
+    const el = h('div.tv-colour', followBtn, targetLabel, targetRow, // house3d: the fade is an HA dropdown (input_select), not shown here
       h('div.field-label', h('span', 'Colour sampled every'), everyLabel), every.row,
       h('div.field-label', h('span', 'Top band of the picture'), bandLabel), band.row,
       h('p.timer-note', 'Changes reach the TV while it is on. Fastest is about one sample every 0.7 s.'));
@@ -712,6 +767,18 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       el,
       update() {
         followBtn?.classList.toggle('on', entityState(follower.follow)?.state === 'on');
+        const cur = targetNow();
+        if (followBtn) followName.textContent = `${cur ? lampName(cur) : follower.name} follows the picture`;
+        drawTarget();
+        const fades = Boolean(cur && entityState(ids.fade));
+        const can = fades && !stepsOnly(cur);
+        fadeLabel.style.display = fade.row.style.display = can ? '' : 'none';
+        fadeNote.style.display = fades && !can ? '' : 'none';
+        if (fades && !can) {
+          fadeNote.textContent = /KAJPLATS/i.test(deviceModel(cur))
+            ? 'This lamp fades 0.4 s through its step script, on green-safe paths only.' : 'This lamp can’t fade; steps only.';
+        }
+        if (can) fade.draw();
         every.draw(); band.draw();
         const iv = Number(entityState(ids.interval)?.state);
         const b = Number(entityState(ids.band)?.state);
@@ -987,9 +1054,11 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     }
     // house3d: a lamp whose colour can follow something else (an input_boolean in HA, e.g. the TV
     // backlight following the TV picture): a switch for it at the top of the sheet.
+    // house3d: with a swappable TV backlight (tvColour.target), the switch sits on the lamp that follows now.
     let followBtn = null;
-    if (!group && cfg.follow) {
-      followBtn = h('button.disp-toggle.follow', { onclick: () => { haptic('tick'); followBtn.classList.toggle('on'); serviceCall('input_boolean', 'toggle', {}, cfg.follow).catch((e) => toast(e.message || String(e))); } },
+    const followId = group ? null : followSwitchFor(cfg);
+    if (followId) {
+      followBtn = h('button.disp-toggle.follow', { onclick: () => { haptic('tick'); followBtn.classList.toggle('on'); serviceCall('input_boolean', 'toggle', {}, followId).catch((e) => toast(e.message || String(e))); } },
         h('span.disp-knob'), h('span', h('b', cfg.followLabel || 'Follow the TV picture'), h('small', 'its colour comes from the top of the TV screen')));
       nodes.push(followBtn);
     }
@@ -1014,7 +1083,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       update() {
         const l = s();
         powerBtn.classList.toggle('on', l.on);
-        if (followBtn) followBtn.classList.toggle('on', entityState(cfg.follow)?.state === 'on');
+        if (followBtn) followBtn.classList.toggle('on', entityState(followId)?.state === 'on');
         timerBox?.update();
         if (group) sub.replaceChildren(...group.sub());
         else sub.replaceChildren(roomName.get(cfg.room), ' · ', h('b', l.on ? 'On' : 'Off'));
