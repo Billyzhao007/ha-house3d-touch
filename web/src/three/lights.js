@@ -27,18 +27,55 @@ export function lightColor(state, out = new THREE.Color()) {
 
 const DARK = '#23262e';
 
+// house3d: lamp dots and strips keep a minimum size on screen. A downlight's disc (12 cm) or a
+// strip (2 cm thick) seen across the house covers less than a pixel: as the camera moves it falls
+// on a pixel or between two and flickers, and the glow (bloom) makes the flicker bigger. So the
+// vertex shader grows each glow mesh's thin dimensions (about its centre) to at least GLOW.min
+// pixels and dims its light by as much, so it reads as the same small lamp, steadily. world.js
+// sets the screen scale every frame (setGlowScreen); min 0 = off.
+const GLOW = { half: { value: 500 }, min: { value: 0 } };
+/** halfHeightPx: half the drawn height in pixels; minPx: the smallest a lamp's glow may be, in pixels. */
+export function setGlowScreen(halfHeightPx, minPx) {
+  GLOW.half.value = halfHeightPx;
+  GLOW.min.value = minPx;
+}
+const GLOW_VERT = /* glsl */ `#include <begin_vertex>
+  {
+    vec4 gc = modelViewMatrix * vec4(glowCenter, 1.0);
+    float ppu = glowHalf * projectionMatrix[1][1] / max(-gc.z, 1e-3); // px per unit at its depth
+    vec3 k = clamp(glowMin / max(glowSize * ppu, vec3(1e-4)), 1.0, 8.0);
+    transformed = glowCenter + (transformed - glowCenter) * k;
+    vGlowFade = inversesqrt(max(k.x, max(k.y, k.z)));
+  }`;
+
 function glowMaterial() {
-  return new THREE.MeshStandardMaterial({ color: '#8d8f96', roughness: 0.6, emissive: '#000000', emissiveIntensity: 1 });
+  const m = new THREE.MeshStandardMaterial({ color: '#8d8f96', roughness: 0.6, emissive: '#000000', emissiveIntensity: 1 });
+  // the mesh's centre and its thin dimensions (geometry units; 1e3 = not thin), set by LightUnit
+  m.userData.glowCenter = new THREE.Vector3();
+  m.userData.glowSize = new THREE.Vector3(1e3, 1e3, 1e3);
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { glowHalf: GLOW.half, glowMin: GLOW.min, glowCenter: { value: m.userData.glowCenter }, glowSize: { value: m.userData.glowSize } });
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float glowHalf;\nuniform float glowMin;\nuniform vec3 glowCenter;\nuniform vec3 glowSize;\nvarying float vGlowFade;')
+      .replace('#include <begin_vertex>', GLOW_VERT);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vGlowFade;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= vGlowFade;');
+  };
+  m.customProgramCacheKey = () => 'house3d-glow';
+  return m;
 }
 
+// house3d: every lamp's light has a reach (`distance`): three.js then fades it to nothing there,
+// and lightCull (shaderpatch.js) skips it in every pixel beyond, instead of shading it house-wide.
 function spot(intensity, y) {
-  const light = new THREE.SpotLight(0xffffff, 0, 0, 1.2, 0.75, 2);
+  const light = new THREE.SpotLight(0xffffff, 0, 10, 1.2, 0.75, 2);
   light.position.set(0, y, 0);
   light.target.position.set(0, y - 1, 0);
   light.castShadow = true;
   light.shadow.mapSize.set(1024, 1024);
   light.shadow.camera.near = 0.15;
-  light.shadow.camera.far = 9;
+  light.shadow.camera.far = 10;
   light.shadow.bias = -0.0006;
   light.shadow.normalBias = 0.03;
   light.shadow.radius = 5;
@@ -47,14 +84,14 @@ function spot(intensity, y) {
   return light;
 }
 
-function point(intensity, y, { shadow = true, distance = 0, x = 0, z = 0 } = {}) {
+function point(intensity, y, { shadow = true, distance = 7, x = 0, z = 0 } = {}) {
   const light = new THREE.PointLight(0xffffff, 0, distance, 2);
   light.position.set(x, y, z);
   if (shadow) {
     light.castShadow = true;
     light.shadow.mapSize.set(512, 512);
     light.shadow.camera.near = 0.08;
-    light.shadow.camera.far = 9;
+    light.shadow.camera.far = distance;
     light.shadow.bias = -0.003;
     light.shadow.normalBias = 0.03;
     light.shadow.radius = 4;
@@ -102,6 +139,27 @@ const fixtures = {
     };
   },
 
+  // house3d: a recessed downlight (筒灯/射灯): a small flush disc in the ceiling with a narrow cone.
+  // Real homes have dozens of these, so a group of them can share one light: the others set
+  // "glowOnly" and only glow, and the one carrying the light gets a wider, stronger cone.
+  downlight(cfg, H) {
+    const y = cfg.y ?? H - 0.02;
+    const lights = [];
+    if (!cfg.glowOnly) {
+      const light = spot(cfg.intensity ?? 7, y - 0.03);
+      light.angle = cfg.angle ?? 0.6;
+      light.penumbra = 0.6;
+      lights.push(light);
+    }
+    return {
+      // no dark trim: the view looks down on the fixture, so the disc itself has to show the glow
+      parts: [],
+      glow: [at(cyl(0.06, 0.06, 0.014, glowMaterial(), 24), 0, y - 0.007, 0)],
+      lights,
+      hit: [0.35, 0.3, 0.35, y],
+    };
+  },
+
   floor(cfg) {
     const shade = cyl(0.14, 0.19, 0.3, glowMaterial(), 32);
     return {
@@ -128,14 +186,187 @@ const fixtures = {
     };
   },
 
+  // ---------- house3d: wall-mounted lamps ----------
+  // Like a wall plate they stand on their wall's centre line and face into the room (+z, turned by rot).
+  // A small reading spot (床头壁射灯): a plate, a short arm and a head aiming down into the room.
+  // "size" scales the fixture (1 = a 7 cm plate; 2.2 is about the size of the wall lantern).
+  wallSpot(cfg) {
+    const y = cfg.y ?? 2.0;
+    const k = cfg.size ?? 1;
+    const metal = mat(DARK, { rough: 0.4, metal: 0.5 });
+    const hz = 0.11 + 0.09 * k; // the head's distance from the wall line
+    const light = spot(cfg.intensity ?? 3, y - 0.08 * k);
+    light.position.z = hz;
+    light.target.position.set(0, y - 1, hz + 0.55);
+    light.angle = cfg.angle ?? 0.5;
+    light.penumbra = 0.6;
+    return {
+      parts: [
+        at(box(0.07 * k, 0.07 * k, 0.015, metal, { r: 0.006 }), 0, y - 0.035 * k, 0.11),
+        at(box(0.016 * k, 0.016 * k, 0.09 * k, metal, { r: 0.004 }), 0, y - 0.008 * k, 0.11 + 0.05 * k),
+      ],
+      // the whole head glows: the plan is mostly seen from above, where its lens does not show
+      glow: [at(cyl(0.032 * k, 0.036 * k, 0.07 * k, glowMaterial(), 20), 0, y - 0.07 * k, hz)],
+      lights: [light],
+      hit: [0.3 * k, 0.3 * k, 0.4 * k, y],
+    };
+  },
+
+  // An outdoor wall lantern (露台壁灯): a back plate and a glowing box under a cap.
+  wallLamp(cfg) {
+    const y = cfg.y ?? 2.0;
+    const dark = mat(DARK, { rough: 0.5, metal: 0.4 });
+    return {
+      parts: [
+        at(box(0.14, 0.32, 0.02, dark, { r: 0.006 }), 0, y - 0.16, 0.11),
+        at(box(0.17, 0.025, 0.15, dark, { r: 0.006 }), 0, y + 0.1, 0.18),
+        at(box(0.15, 0.02, 0.13, dark, { r: 0.004 }), 0, y - 0.12, 0.18),
+      ],
+      glow: [at(box(0.12, 0.2, 0.11, glowMaterial(), { r: 0.006 }), 0, y - 0.1, 0.18)],
+      lights: [point(cfg.intensity ?? 3, y, { z: 0.3 })],
+      hit: [0.4, 0.45, 0.4, y],
+    };
+  },
+
+  // house3d: the light inside a built-in cabinet (柜灯): thin shelf lights across the cabinet front.
+  // "pos" is on the cabinet's front face, facing out (+z, turned by rot); "length" × "height" the
+  // lit area, "shelves" the number of lines in it (spread evenly).
+  cabinetLight(cfg) {
+    const y = cfg.y ?? 0.12; // bottom of the lit area
+    const w = cfg.length ?? 1;
+    const h = cfg.height ?? 1;
+    const n = Math.max(1, cfg.shelves ?? 3);
+    return {
+      parts: [],
+      glow: Array.from({ length: n }, (_, i) => at(box(w, 0.012, 0.03, glowMaterial(), { r: 0 }), 0, y + (h * (i + 1)) / (n + 1), 0.016)),
+      lights: [point(cfg.intensity ?? 1.2, y + h / 2, { shadow: false, distance: 2.5, z: 0.25 })],
+      hit: [w + 0.1, h, 0.3, y + h / 2],
+    };
+  },
+
+  // house3d: a curtain (an HA cover; brightness = its position, 1 = open). "kind": "cloth" (布帘) and
+  // "sheer" (纱帘) draw aside, "roller" (卷帘) rolls up to its top, "dayNight" (日夜蜂巢帘) is a
+  // honeycomb shade over a sheer: from 1 down to "closedAt" (its most private position) the honeycomb
+  // comes down; below that it slides on down and the sheer above it shows, all sheer at 0.
+  // It hangs "offset" in front of its wall line (pos), facing +z turned by rot; "length" wide, from
+  // "y" (top) down to "bottom". "open": "left" / "right" draws a cloth or sheer to that side only (as
+  // seen from the room), otherwise it parts in the middle.
+  curtain(cfg) {
+    const kind = cfg.kind || 'cloth';
+    const W = cfg.length ?? 1.2;
+    const top = cfg.y ?? 2.6;
+    const bottom = cfg.bottom ?? 0.02;
+    const H = Math.max(0.1, top - bottom);
+    const shade = kind === 'roller' || kind === 'dayNight';
+    const z = cfg.offset ?? (shade ? 0.13 : kind === 'sheer' ? 0.18 : 0.25);
+    const color = cfg.color || (kind === 'sheer' ? '#f6f3ec' : kind === 'roller' ? '#cdc6b8' : kind === 'dayNight' ? '#e6dfd2' : '#d9c7a3');
+    const fabric = (c, see) => new THREE.MeshStandardMaterial({
+      color: c, roughness: 0.95, side: THREE.DoubleSide, transparent: see, opacity: see ? 0.42 : 1, depthWrite: !see,
+    });
+    const cloth = fabric(color, kind === 'sheer');
+    const rail = at(box(W + 0.04, 0.025, 0.025, mat(DARK, { rough: 0.5, metal: 0.4 }), { r: 0.005 }), 0, top, z);
+    const hit = [W, H, 0.3, bottom + H / 2];
+    // a panel W wide hanging from its top edge at y = 0 (moved and scaled by onLevel)
+    const hanging = (m) => {
+      const geo = new THREE.PlaneGeometry(W, H);
+      geo.translate(0, -H / 2, 0);
+      const mesh = new THREE.Mesh(geo, m);
+      mesh.position.set(0, top - 0.03, z);
+      return mesh;
+    };
+    if (shade) {
+      const tube = at(box(W, 0.06, 0.06, mat(color, { rough: 0.8 }), { r: 0.02 }), 0, top - 0.06, z);
+      const cells = hanging(cloth);
+      if (kind === 'roller' && !(cfg.sheerAt > 0)) {
+        const onLevel = (o) => { const s = Math.max(0.001, 1 - o); cells.scale.y = s; cells.visible = s > 0.01; };
+        return { parts: [tube, cells], glow: [], lights: [], hit, moving: [cells], onLevel, still: true };
+      }
+      if (kind === 'roller') {
+        // house3d: a double roller ("sheerAt"): from 1 down to sheerAt a sheer comes down, below
+        // that a blackout comes down over it (all blackout at 0)
+        const sa = Math.min(0.95, cfg.sheerAt);
+        const veil = hanging(fabric('#f6f3ec', true));
+        veil.position.z = z + 0.012;
+        const onLevel = (o) => {
+          const s = o >= sa ? (1 - o) / (1 - sa) : 1;
+          const b = o >= sa ? 0 : (sa - o) / sa;
+          veil.scale.y = Math.max(0.001, s); veil.visible = s > 0.01;
+          cells.scale.y = Math.max(0.001, b); cells.visible = b > 0.01;
+        };
+        return { parts: [tube, veil, cells], glow: [], lights: [], hit, moving: [veil, cells], onLevel, still: true };
+      }
+      const veil = hanging(fabric('#f6f3ec', true));
+      veil.position.z = z - 0.012;
+      const c = Math.min(0.5, Math.max(0.005, cfg.closedAt ?? 0.05));
+      let y0 = null; // its hanging height once the unit has moved it about its pivot
+      const onLevel = (o) => {
+        if (y0 === null) y0 = cells.position.y;
+        const s = o >= c ? 0 : (c - o) / c;                  // sheer showing at the top
+        const h = o >= c ? (1 - o) / (1 - c) : 1 - s;        // honeycomb under it
+        veil.scale.y = Math.max(0.001, s); veil.visible = s > 0.01;
+        cells.position.y = y0 - s * H;
+        cells.scale.y = Math.max(0.001, h); cells.visible = h > 0.01;
+      };
+      return { parts: [tube, veil, cells], glow: [], lights: [], hit, moving: [veil, cells], onLevel, still: true };
+    }
+    // a panel pinned at one edge (side -1 = left, +1 = right), with pleats that bunch up as it opens
+    const panel = (side, w) => {
+      const geo = new THREE.PlaneGeometry(w, H, Math.max(8, Math.round(w * 28)), 1);
+      geo.translate(-side * w / 2, bottom + H / 2, 0); // x from the pinned edge (0) inwards
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) p.setZ(i, 0.035 * Math.sin((p.getX(i) / 0.09) * Math.PI));
+      geo.computeVertexNormals();
+      const m = new THREE.Mesh(geo, cloth);
+      m.position.set(side * W / 2, 0, z);
+      return m;
+    };
+    // "open": "center" gathers both halves in the middle (they run out to the ends to close)
+    const centre = cfg.open === 'center';
+    const moving = cfg.open === 'left' ? [panel(-1, W)] : cfg.open === 'right' ? [panel(1, W)] : [panel(-1, W / 2), panel(1, W / 2)];
+    if (centre) for (const m of moving) { m.geometry.translate(Math.sign(m.position.x) * W / 2, 0, 0); m.position.x = 0; }
+    const onLevel = (o) => { for (const m of moving) m.scale.x = 1 - (moving.length === 1 ? 0.9 : 0.86) * o; };
+    return { parts: [rail, ...moving], glow: [], lights: [], hit, moving, onLevel, still: true };
+  },
+
+  // house3d: a skylight with its shade (天幕帘) under it: a glass pane "length" (x) × "depth" (z)
+  // centred at "y", tilted "tilt" degrees so its +z edge is higher; the shade slides under the glass
+  // towards its -z edge to open (brightness 1 = open).
+  skylight(cfg) {
+    const W = cfg.length ?? 1;
+    const D = cfg.depth ?? 1;
+    const y = cfg.y ?? 2.8;
+    const tilt = -THREE.MathUtils.degToRad(cfg.tilt ?? 0);
+    const slab = (w, d, m) => { const g = new THREE.PlaneGeometry(w, d); g.rotateX(-Math.PI / 2); return new THREE.Mesh(g, m); };
+    const tiltGroup = new THREE.Group();
+    tiltGroup.position.y = y;
+    tiltGroup.rotation.x = tilt;
+    const glass = slab(W, D, new THREE.MeshStandardMaterial({ color: '#9cc0ff', roughness: 0.08, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false }));
+    glass.position.y = 0.04;
+    const frame = mat(DARK, { rough: 0.5, metal: 0.4 });
+    const bars = [[W + 0.06, 0.05, 0, -D / 2], [W + 0.06, 0.05, 0, D / 2], [0.05, D, -W / 2, 0], [0.05, D, W / 2, 0]]
+      .map(([w, d, x, zz]) => at(box(w, 0.04, d, frame, { r: 0 }), x, 0.02, zz));
+    for (let i = 1; i < (cfg.panes ?? 1); i++) bars.push(at(box(0.04, 0.04, D, frame, { r: 0 }), -W / 2 + (W * i) / (cfg.panes ?? 1), 0.02, 0));
+    const geo = new THREE.PlaneGeometry(W - 0.04, D - 0.04);
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(0, 0, (D - 0.04) / 2); // from its -z edge
+    const shade = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: cfg.color || '#e6dfd2', roughness: 0.95, side: THREE.DoubleSide }));
+    shade.position.z = -(D - 0.04) / 2;
+    tiltGroup.add(glass, ...bars, shade);
+    const onLevel = (o) => { const s = Math.max(0.001, 1 - o); shade.scale.z = s; shade.visible = s > 0.01; };
+    // the shade is a moving scope of its own: the low-power batcher must not merge it with the glass
+    return { parts: [tiltGroup], glow: [], lights: [], hit: [W, 0.4, D, y], moving: [tiltGroup, shade], onLevel, still: true };
+  },
+
   strip(cfg) {
     const y = cfg.y ?? 1;
     const length = cfg.length ?? 1;
-    const n = Math.max(1, Math.round(length / 1.0));
+    // house3d: "lightCount" caps the point lights along a long strip (one per metre otherwise)
+    const n = Math.max(1, cfg.lightCount ?? Math.round(length / 1.0));
+    const reach = Math.max(3.2, length / n + 1.6);
     const lights = [];
     for (let i = 0; i < n; i++) {
       const x = -length / 2 + (length / n) * (i + 0.5);
-      lights.push(point((cfg.intensity ?? 1.6) / n, y, { shadow: false, distance: 3.2, x, z: 0.05 }));
+      lights.push(point((cfg.intensity ?? 1.6) / n, y, { shadow: false, distance: reach, x, z: 0.05 }));
     }
     return {
       parts: [],
@@ -249,7 +480,7 @@ const fixtures = {
     };
   },
 
-  fan(cfg) {
+  fan() {
     const dark = mat(DARK, { rough: 0.5, metal: 0.3 });
     const blades = new THREE.Group();
     for (let i = 0; i < 3; i++) {
@@ -345,15 +576,11 @@ const fixtures = {
   },
   dryer(cfg) { return laundry(cfg, '#ffc48a'); },
 
-  // house3d: a presence sensor (a small radar module); its LED lights while someone is there
+  // house3d: a presence sensor is not drawn and cannot be tapped in 3D: only the figure it
+  // reports shows (presence.js); its tile stays in the panel
   presence(cfg) {
     const y = cfg.y ?? 1.0;
-    return {
-      parts: [at(box(0.07, 0.05, 0.025, mat('#e9ebee', { rough: 0.5 }), { r: 0.008 }), 0, y - 0.025, 0)],
-      glow: [at(box(0.012, 0.012, 0.004, glowMaterial(), { r: 0.002 }), 0.02, y + 0.008, 0.014)],
-      lights: [],
-      hit: [0.35, 0.35, 0.35, y],
-    };
+    return { parts: [], glow: [], lights: [], hit: [0, 0, 0, y] };
   },
 
   // house3d: an e-bike, front wheel towards +z. A device like any other: link it to the smart plug
@@ -488,7 +715,7 @@ function ringMap() {
 }
 
 const tmp = new THREE.Color();
-const PLATE_FACE = { switch: 0.14, outlet: 0.14 }; // halo sits just in front of a wall plate
+const PLATE_FACE = { switch: 0.14, outlet: 0.14, wallSpot: 0.2, wallLamp: 0.2, cabinetLight: 0.05 }; // halo sits just in front of a wall fixture
 
 export class LightUnit {
   constructor(cfg, H) {
@@ -517,12 +744,29 @@ export class LightUnit {
     this.model.userData.anim = true;                    // hover and the tap pulse scale it (write())
     if (f.spin) f.spin.userData.anim = true;            // fan blades, the washer / dryer drum
     for (const m of this.glow) m.userData.live = true;  // emissive and colour follow the state
+    // house3d: a glow mesh keeps a minimum size on screen about its own centre (glowMaterial), so
+    // it stays a mesh of its own (never merged), and knows its centre and its thin dimensions
+    const box = new THREE.Box3();
+    const size = new THREE.Vector3();
+    for (const mesh of f.glow) {
+      const u = mesh.material.userData;
+      if (!u.glowSize) continue;
+      mesh.userData.anim = true;
+      mesh.geometry.computeBoundingBox();
+      box.copy(mesh.geometry.boundingBox).getCenter(u.glowCenter);
+      box.getSize(size);
+      u.glowSize.set(size.x < 0.4 ? size.x : 1e3, size.y < 0.4 ? size.y : 1e3, size.z < 0.4 ? size.z : 1e3);
+    }
     this.lights = f.lights;
     this.spin = f.spin || null;           // fan blades: turn while powered
     // ceiling fan pull-strings: powered by its switch, only what is pulled on runs
     this.spinOn = cfg.fanString !== 'off';
     this.lightOn = !(cfg.type === 'ceilingFan' && cfg.lightString === 'off');
     this.glowScale = f.glowScale ?? 1;    // a screen glows softer than a lamp
+    // house3d: a curtain moves its own parts with the level (its position) and does not pulse
+    this.onLevel = f.onLevel || null;
+    this.still = Boolean(f.still);
+    for (const m of f.moving || []) m.userData.anim = true;
     this.spinAxis = f.spinAxis || 'y';
     this.flash = 0;                       // seconds of highlight left
     this.ring = new THREE.Sprite(new THREE.SpriteMaterial({ map: ringMap(), color: '#59a8ff', transparent: true, opacity: 0, depthTest: false }));
@@ -563,7 +807,8 @@ export class LightUnit {
 
   apply(state, { instant = false, delay = 0 } = {}) {
     const dimmable = this.cfg.capabilities.includes('brightness');
-    this.goal = state.on ? (dimmable ? state.brightness : 1) : 0;
+    // house3d: a day-night shade reports its real position apart from on/off ("pos", see ha.js)
+    this.goal = Number.isFinite(state.pos) ? state.pos : state.on ? (dimmable ? state.brightness : 1) : 0;
     lightColor(state, this.goalColor);
     this.delay = delay;
     if (instant) {
@@ -661,7 +906,8 @@ export class LightUnit {
       if (this.level < 0.001) m.emissive.copy(tmp.set('#5b6b93'));
       m.color.copy(tmp.set('#8d8f96')).lerp(this.color, this.lightOn ? Math.min(1, this.level * 2) : 0);
     }
-    const s = 1 + this.hover * 0.14 + Math.sin(this.pulse * Math.PI) * 0.22;
+    if (this.onLevel) this.onLevel(this.level);
+    const s = this.still ? 1 : 1 + this.hover * 0.14 + Math.sin(this.pulse * Math.PI) * 0.22;
     this.model.scale.setScalar(s);
   }
 }

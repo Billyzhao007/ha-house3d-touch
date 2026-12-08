@@ -119,12 +119,35 @@ function tiles(base, perSide, grout) {
   });
 }
 
+// house3d: rectangular tiles, `cols` × `rows` per texture repeat (large-format porcelain slabs)
+function tilesRect(base, cols, rows, grout) {
+  return canvasTexture(1024, (g, s) => {
+    const rand = rng(cols * 131 + rows * 17 + base.charCodeAt(2));
+    const tw = s / cols;
+    const th = s / rows;
+    g.fillStyle = grout;
+    g.fillRect(0, 0, s, s);
+    for (let i = 0; i < cols; i++) {
+      for (let j = 0; j < rows; j++) {
+        g.fillStyle = shade(base, (rand() - 0.5) * 0.03);
+        g.fillRect(i * tw + 1.5, j * th + 1.5, tw - 3, th - 3);
+      }
+    }
+  });
+}
+
 const FLOORS = {
   oak: () => planks('#c7a47c'),
   walnut: () => planks('#94705a'),
   tile: () => tiles('#d5dade', 4, '#aab0b8'),
   stone: () => tiles('#a2a7ae', 3, '#7c828b'),
+  // house3d: 900 × 1800 mm porcelain slabs in the tile colour; one repeat is 3.6 m (2 × 4 slabs)
+  slab: () => tilesRect('#d5dade', 2, 4, '#aab0b8'),
 };
+// Metres covered by one texture repeat, where it is not TILE.
+const FLOOR_REPEAT = { slab: 3.6 };
+/** house3d: metres per texture repeat of a floor kind (a shaped floor scales its UVs by it). */
+export const floorRepeat = (kind) => FLOOR_REPEAT[kind] ?? TILE;
 
 const floorMaterials = new Map();
 
@@ -133,7 +156,7 @@ export function floorMaterial(kind) {
   if (!floorMaterials.has(name)) {
     floorMaterials.set(name, new THREE.MeshStandardMaterial({
       map: FLOORS[name](),
-      roughness: name === 'tile' || name === 'stone' ? 0.55 : 0.75,
+      roughness: name === 'tile' || name === 'stone' || name === 'slab' ? 0.55 : 0.75,
     }));
   }
   return floorMaterials.get(name);
@@ -146,8 +169,10 @@ export function floorMesh(room, kind) {
   geo.translate(room.x + room.w / 2, 0, room.z + room.d / 2);
   const pos = geo.attributes.position;
   const uv = geo.attributes.uv;
-  for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i) / TILE, pos.getZ(i) / TILE);
-  const mesh = new THREE.Mesh(geo, floorMaterial(kind));
+  const repeat = FLOOR_REPEAT[kind] ?? TILE;
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i) / repeat, pos.getZ(i) / repeat);
+  // house3d: "floorColor" on a room paints its floor one plain colour (an outdoor deck)
+  const mesh = new THREE.Mesh(geo, room.floorColor ? mat(room.floorColor, { rough: 0.8 }) : floorMaterial(kind));
   mesh.receiveShadow = true;
   return mesh;
 }

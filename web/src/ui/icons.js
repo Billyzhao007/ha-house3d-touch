@@ -8,13 +8,15 @@ import {
   HouseWifi, Smartphone, Radar, CircleCheck, CircleAlert, ChevronRight, Unlink, LoaderCircle, Router,
   List, Trash2, Scan, Redo2, Map as MapIcon, DoorClosed, Armchair,
   Layers, ChevronsUp, RotateCw, ZoomIn, ZoomOut, SquareSplitHorizontal, CopyPlus, AppWindow, SquareDashed,
-  ToggleLeft, Speaker, AudioLines, WashingMachine, Wind as WindIcon, Maximize, Minimize, Lock, Bike,
-  Volume2, VolumeX, Play, Pause, SkipBack, SkipForward, ChevronUp,
+  ToggleLeft, Speaker, AudioLines, WashingMachine, Maximize, Minimize, Lock, Bike,
+  Volume2, VolumeX, Play, Pause, SkipBack, SkipForward, ChevronUp, LampWallDown, Blinds, Footprints, LogOut,
+  PersonStanding, WifiOff, Hand, Move, LightbulbOff,
 } from 'lucide';
 
 const ICONS = {
   power: Power, sun: Sun, sofa: Sofa, film: Film, moon: Moon, door: DoorOpen,
-  ceiling: LampCeiling, pendant: Lamp, spots: Lightbulb, floor: LampFloor, table: LampDesk, strip: Sparkles,
+  ceiling: LampCeiling, pendant: Lamp, spots: Lightbulb, downlight: Lightbulb, floor: LampFloor, table: LampDesk, strip: Sparkles,
+  wallSpot: Lightbulb, wallLamp: LampWallDown, cabinetLight: Lightbulb, curtain: Blinds, skylight: Blinds,
   cool: Snowflake, heat: Flame, dry: Droplets, fan: Fan, auto: RefreshCw, wind: Wind, leaf: Leaf,
   down: ChevronDown, back: ChevronLeft, plus: Plus, minus: Minus, thermo: Thermometer,
   sliders: SlidersHorizontal, check: Check, home: House, settings: Settings2, ac: AirVent,
@@ -24,13 +26,17 @@ const ICONS = {
   rotate: RotateCcw, globe: Globe, laptop: Laptop, clock: Clock, box: Box, download: Download, undo: Undo2,
   activity: Activity, key: KeyRound, external: ArrowUpRight, camera: Camera, stop: Square,
   homeassistant: HouseWifi, phone: Smartphone, radar: Radar, ok: CircleCheck, alert: CircleAlert,
-  next: ChevronRight, unlink: Unlink, spinner: LoaderCircle, bridge: Router, bulb: Lightbulb,
+  next: ChevronRight, unlink: Unlink, spinner: LoaderCircle, bridge: Router, bulb: Lightbulb, bulbOff: LightbulbOff,
   list: List, trash: Trash2, fit: Scan, redo: Redo2, map: MapIcon, opening: DoorClosed, furniture: Armchair,
   layers: Layers, stairs: ChevronsUp, rotateCw: RotateCw, zoomIn: ZoomIn, zoomOut: ZoomOut,
   split: SquareSplitHorizontal, duplicate: CopyPlus, window: AppWindow, room: SquareDashed,
   // house3d: wall plates and dumb devices
   switch: ToggleLeft, outlet: Plug, ceilingFan: Fan, speaker: Speaker, soundbar: AudioLines, appliance: Box, washer: WashingMachine, dryer: WashingMachine, fridge: Box, maximize: Maximize, minimize: Minimize, lock: Lock, presence: Radar, bike: Bike, floorFan: Fan,
   volume: Volume2, muted: VolumeX, play: Play, pause: Pause, skipBack: SkipBack, skipFwd: SkipForward, up: ChevronUp,
+  // house3d: the walk mode
+  walk: Footprints, exit: LogOut,
+  // house3d: living in the house (room bar, "you are here", connection banner, hints)
+  person: PersonStanding, offline: WifiOff, hand: Hand, move: Move,
 };
 
 export function icon(name, size = 18, stroke = 1.8) {

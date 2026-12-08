@@ -1,7 +1,7 @@
 // house3d: bridge to Home Assistant instead of House Control's native shell.
 // The UI behaves like the plain browser build (isNative stays false); the only native call
 // that does anything is 'command', which goes to Home Assistant through ha.js.
-import { command, getHass, listDevices, saveStoredPlan } from './ha.js';
+import { command, getHass, listDevices, saveStoredPlan, isLinkedHere, entityOffline } from './ha.js';
 
 export const isNative = false;
 
@@ -13,6 +13,10 @@ export const isPhone = platform === 'ios';
 
 /** True when device commands reach real hardware (we are framed by Home Assistant). */
 export const canCommand = () => Boolean(getHass());
+/** house3d: true when this plan item is a Home Assistant entity commands really reach (not simulated). */
+export const isLive = (id) => canCommand() && isLinkedHere(id);
+/** house3d: true when a live item's entity is unavailable / unknown / missing in Home Assistant. */
+export const isOffline = (id) => isLive(id) && entityOffline(id);
 
 export function post() { /* no native shell to tell */ }
 

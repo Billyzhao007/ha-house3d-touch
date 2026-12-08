@@ -1,4 +1,5 @@
 import { haptic } from '../bridge.js';
+import { T } from './strings.js';
 
 // Minimal hyperscript helper: h('div.class', { onclick, style, ... }, ...children)
 export function h(spec, props, ...children) {
@@ -25,14 +26,37 @@ export function h(spec, props, ...children) {
 
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
+/** Calls fn at most every `ms` while it keeps being called, and once more with the last value;
+ *  call.flush() sends the last value now. */
+export function throttle(fn, ms = 140) {
+  let last = 0;
+  let timer = 0;
+  let pending = null;
+  const run = () => { last = performance.now(); timer = 0; const a = pending; pending = null; fn(...a); };
+  const call = (...a) => {
+    pending = a;
+    if (timer) return;
+    const wait = ms - (performance.now() - last);
+    if (wait <= 0) run(); else timer = setTimeout(run, wait);
+  };
+  call.flush = () => { if (timer) { clearTimeout(timer); run(); } };
+  return call;
+}
+
 // Horizontal slider with a gradient fill that reveals under a chunky thumb.
 // `detent` is how far the value travels between two haptic ticks on a phone.
-export function createSlider({ min, max, step = 1, value, gradient, compact = false, labels, onInput, detent = step }) {
+// house3d: a slider for assistive technology too (role, value text from `format`, arrow / page /
+// Home / End keys); onEnd(value) when a drag or a key press is done.
+export function createSlider({ min, max, step = 1, value, gradient, compact = false, labels, onInput, detent = step,
+  label = null, format = (v) => String(v), onEnd = () => {} }) {
   const fill = h('div.slider-fill');
   const thumb = h('div.slider-thumb');
-  const track = h('div.slider-track', { vars: { '--gradient': gradient } }, fill, thumb);
+  const track = h('div.slider-track', {
+    vars: { '--gradient': gradient }, role: 'slider', tabindex: 0, 'aria-label': label,
+    'aria-valuemin': min, 'aria-valuemax': max,
+  }, fill, thumb);
   const el = h(`div.slider${compact ? '.compact' : ''}`, track,
-    labels ? h('div.slider-scale', h('span', labels[0]), h('span', labels[1])) : null);
+    labels ? h('div.slider-scale', { 'aria-hidden': 'true' }, h('span', labels[0]), h('span', labels[1])) : null);
 
   let current = value;
   let notch = Math.round(value / detent);
@@ -45,8 +69,18 @@ export function createSlider({ min, max, step = 1, value, gradient, compact = fa
   };
   const paint = () => {
     el.style.setProperty('--p', String(clamp((current - min) / (max - min), 0, 1)));
+    track.setAttribute('aria-valuenow', String(current));
+    track.setAttribute('aria-valuetext', format(current));
   };
   new ResizeObserver(() => el.style.setProperty('--track-w', `${track.clientWidth}px`)).observe(track);
+  track.addEventListener('keydown', (ev) => {
+    const big = Math.max(step, detent, (max - min) / 10);
+    const d = { ArrowRight: step, ArrowUp: step, ArrowLeft: -step, ArrowDown: -step, PageUp: big, PageDown: -big }[ev.key];
+    const next = ev.key === 'Home' ? min : ev.key === 'End' ? max : d != null ? clamp(current + d, min, max) : null;
+    if (next == null) return;
+    ev.preventDefault();
+    if (next !== current) { input(next); onEnd(next); }
+  });
 
   const fromEvent = (ev) => {
     const r = track.getBoundingClientRect();
@@ -67,7 +101,7 @@ export function createSlider({ min, max, step = 1, value, gradient, compact = fa
     const next = fromEvent(ev);
     if (next !== current) input(next);
   });
-  const end = () => el.classList.remove('dragging');
+  const end = () => { if (!el.classList.contains('dragging')) return; el.classList.remove('dragging'); onEnd(current); };
   track.addEventListener('pointerup', end);
   track.addEventListener('pointercancel', end);
 
@@ -79,8 +113,10 @@ export function createSlider({ min, max, step = 1, value, gradient, compact = fa
 }
 
 // Popup menu anchored to an element, opening upwards (the tiles sit at the bottom of the card).
+// house3d: a menu for assistive technology too: focus moves into it (arrow keys step through the
+// items) and back to its button when it closes.
 export function openMenu(host, anchor, items, { onClose } = {}) {
-  const menu = h('div.menu');
+  const menu = h('div.menu', { role: 'menu' });
   let closed = false;
   const close = () => {
     if (closed) return;
@@ -88,6 +124,7 @@ export function openMenu(host, anchor, items, { onClose } = {}) {
     document.removeEventListener('pointerdown', outside, true);
     document.removeEventListener('keydown', onKey, true);
     menu.classList.add('closing');
+    if (menu.contains(document.activeElement)) anchor?.focus?.({ preventScroll: true });
     setTimeout(() => menu.remove(), 150);
     onClose?.();
   };
@@ -96,11 +133,18 @@ export function openMenu(host, anchor, items, { onClose } = {}) {
     if (anchor.contains(ev.target)) ev.stopPropagation(); // the click that would re-open it
     close();
   };
-  const onKey = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+  const onKey = (ev) => {
+    if (ev.key === 'Escape') { ev.stopPropagation(); close(); return; }
+    const all = [...menu.querySelectorAll('button')];
+    const at = all.indexOf(document.activeElement);
+    const to = ev.key === 'ArrowDown' ? (at + 1) % all.length : ev.key === 'ArrowUp' ? (at - 1 + all.length) % all.length : -1;
+    if (to >= 0) { ev.preventDefault(); all[to].focus(); }
+  };
 
   for (const item of items) {
-    if (item === '-') { menu.append(h('hr')); continue; }
+    if (item === '-') { menu.append(h('hr', { role: 'separator' })); continue; }
     menu.append(h(`button${item.selected ? '.selected' : ''}`, {
+      role: item.selected != null ? 'menuitemradio' : 'menuitem', 'aria-checked': item.selected != null ? String(Boolean(item.selected)) : null,
       onclick: () => { close(); item.action(); },
     }, h('span', item.label), item.icon));
   }
@@ -120,6 +164,7 @@ export function openMenu(host, anchor, items, { onClose } = {}) {
   setTimeout(() => {
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', onKey, true);
+    menu.querySelector('button')?.focus({ preventScroll: true });
   }, 0);
   return close;
 }
@@ -158,7 +203,7 @@ const PAD_MIN_SAT = 0.12;
 
 export function createColorPad({ value, onInput }) {
   const thumb = h('div.pad-thumb');
-  const el = h('div.pad', { role: 'slider', tabindex: 0, 'aria-label': 'Colour' }, thumb);
+  const el = h('div.pad', { role: 'slider', tabindex: 0, 'aria-label': T.colour }, thumb);
   let dragging = false;
 
   const place = (x, y, hex) => {
@@ -204,4 +249,115 @@ export function createColorPad({ value, onInput }) {
 
   show(value);
   return { el, set(hex) { if (!dragging) show(hex); } };
+}
+
+/* ---------- hold to confirm ---------- */
+
+// house3d: a destructive "switch everything off" button that acts only on a long press
+// (ms, 600 by default): while pressed a fill sweeps over the button (--hold, 0..1, styled in
+// style.css), on completion a haptic fires and onConfirm runs, exactly once. Letting go early
+// cancels and says why (toast(T.holdToOff) by default); sliding off the button cancels silently.
+// A plain tap does nothing but the toast. Enter / Space held down works for the keyboard, and
+// VoiceOver's double-tap-and-hold arrives as the same pointer events; a VoiceOver double-tap
+// (a bare click) gets the toast, and aria-description says how to confirm. onTap replaces the
+// toast for a tap where tapping still means something (the desktop all-on/all-off button).
+export function holdToConfirm(button, onConfirm, { ms = 600, toast, onTap = () => toast(T.holdToOff), hint = T.holdToConfirmHint } = {}) {
+  const raf = globalThis.requestAnimationFrame?.bind(globalThis) || ((f) => setTimeout(f, 16));
+  const caf = globalThis.cancelAnimationFrame?.bind(globalThis) || clearTimeout;
+  let state = 'idle'; // idle | holding | done
+  let timer = 0;
+  let frame = 0;
+  let started = 0;
+  let pid = null;
+  let sawPointerAt = -Infinity; // ignore the compatibility click just after pointerup, not a later VoiceOver activation
+  button.classList.add('holdable');
+  button.setAttribute('aria-description', hint);
+  const paint = (v) => {
+    button.style.setProperty('--hold', v.toFixed(3));
+    button.classList.toggle('holding', v > 0 && v < 1);
+  };
+  const tick = () => {
+    if (state !== 'holding') return;
+    paint(Math.min(0.999, (Date.now() - started) / ms));
+    frame = raf(tick);
+  };
+  // while pressed only: the app going away (tab hidden, window blurred) cancels the hold;
+  // added on press and removed on release so nothing accumulates across re-renders
+  const doc = button.ownerDocument;
+  function interrupt() {
+    if (pid !== null) { pid = null; sawPointerAt = Date.now(); }
+    cancel();
+  }
+  const onVis = () => { if (doc.hidden) interrupt(); };
+  function start() {
+    if (state === 'holding') return;
+    state = 'holding';
+    started = Date.now();
+    paint(0.01);
+    timer = setTimeout(confirm, ms);
+    frame = raf(tick);
+    doc.addEventListener('visibilitychange', onVis);
+    doc.defaultView.addEventListener('blur', interrupt);
+  }
+  function unwatch() {
+    doc.removeEventListener('visibilitychange', onVis);
+    doc.defaultView.removeEventListener('blur', interrupt);
+  }
+  function cancel({ tap = false } = {}) {
+    if (state !== 'holding') return;
+    state = 'idle';
+    clearTimeout(timer);
+    caf(frame);
+    paint(0);
+    unwatch();
+    if (tap) onTap();
+  }
+  function confirm() {
+    state = 'done';
+    caf(frame);
+    paint(1);
+    unwatch();
+    haptic('medium');
+    onConfirm();
+    setTimeout(() => { if (state === 'done') { state = 'idle'; paint(0); } }, 200);
+  }
+  button.addEventListener('pointerdown', (e) => {
+    if (e.button > 0 || pid !== null) return;
+    pid = e.pointerId;
+    button.setPointerCapture?.(e.pointerId);
+    start();
+  });
+  button.addEventListener('pointermove', (e) => {
+    if (state !== 'holding' || e.pointerId !== pid) return;
+    const r = button.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) cancel();
+  });
+  function release(e) {
+    if (pid !== e.pointerId) return;
+    sawPointerAt = Date.now();
+    pid = null;
+    cancel({ tap: e.type === 'pointerup' });
+  }
+  button.addEventListener('pointerup', release);
+  button.addEventListener('pointercancel', release);
+  button.addEventListener('lostpointercapture', release);
+  button.addEventListener('blur', interrupt);
+  button.addEventListener('contextmenu', (e) => e.preventDefault());
+  const key = (e) => e.key === ' ' || e.key === 'Enter' || e.key === 'Spacebar';
+  button.addEventListener('keydown', (e) => {
+    if (!key(e)) return;
+    e.preventDefault(); // no click, no scroll: the hold is the action
+    if (!e.repeat) start();
+  });
+  button.addEventListener('keyup', (e) => {
+    if (!key(e)) return;
+    e.preventDefault();
+    cancel({ tap: true });
+  });
+  // a bare click is VoiceOver's double-tap (a pointer or a key already said what happened)
+  button.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (Date.now() - sawPointerAt < 500) return;
+    onTap();
+  });
 }

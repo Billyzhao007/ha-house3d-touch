@@ -3,8 +3,9 @@ import { loadStoredPlan } from './ha.js';
 // Loads and normalises a floor plan ("home.json"). Everything the 3D scene and the UI
 // know about the apartment comes from this one document, so swapping the file swaps the home.
 
-const LIGHT_TYPES = ['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip',
-  'switch', 'outlet', 'ceilingFan', 'fan', 'tv', 'soundbar', 'speaker', 'appliance', 'washer', 'dryer', 'fridge', 'presence', 'bike', 'floorFan'];
+const LIGHT_TYPES = ['ceiling', 'pendant', 'spots', 'downlight', 'floor', 'table', 'strip', 'wallSpot', 'wallLamp', 'cabinetLight',
+  'switch', 'outlet', 'ceilingFan', 'fan', 'tv', 'soundbar', 'speaker', 'appliance', 'washer', 'dryer', 'fridge', 'presence', 'bike', 'floorFan',
+  'curtain', 'skylight'];
 // house3d: wall plates (a smart or plain wall switch, a smart plug / outlet) and "dumb" devices
 // (no smart chip of their own: a ceiling fan, a TV, a plain lamp...). A dumb device names the
 // plate (or smart plug) that powers it in "poweredBy"; it shows that plate's on/off state, and
@@ -12,19 +13,23 @@ const LIGHT_TYPES = ['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip',
 export const PLATE_TYPES = ['switch', 'outlet'];
 // house3d: lamps whose colour Home Assistant cannot change show a fixed "led" colour in 3D:
 // a number = white of that warmth (Kelvin), a "#rrggbb" string = that colour. Default 3000 K.
-export const LED_TYPES = ['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip', 'ceilingFan'];
+export const LED_TYPES = ['ceiling', 'pendant', 'spots', 'downlight', 'floor', 'table', 'strip', 'wallSpot', 'wallLamp', 'cabinetLight', 'ceilingFan'];
 export const hasFixedColour = (l) => LED_TYPES.includes(l.type) && !(l.type === 'ceilingFan' && l.hasLight === false)
   && !(l.capabilities || []).some((c) => c === 'color' || c === 'temp');
 export const ledState = (l) => (typeof l.led === 'string' && /^#[0-9a-f]{6}$/i.test(l.led)
   ? { color: l.led } : { temp: Number.isFinite(l.led) ? Math.min(6500, Math.max(2200, l.led)) : 3000, color: null });
-export const DEVICE_TYPES = ['ceilingFan', 'fan', 'tv', 'soundbar', 'speaker', 'appliance', 'washer', 'dryer', 'fridge', 'presence', 'bike', 'floorFan'];
+// house3d: a curtain or a skylight shade is a device (not a lamp: "lights on", "all off" and scenes
+// leave it alone), but keeps its "brightness" capability: that is its position
+export const DEVICE_TYPES = ['ceilingFan', 'fan', 'tv', 'soundbar', 'speaker', 'appliance', 'washer', 'dryer', 'fridge', 'presence', 'bike', 'floorFan', 'curtain', 'skylight'];
 const PLATE_Y = { switch: 1.2, outlet: 0.3 };
+export const CAMERA_DEFAULTS = { y: 2.4, rot: 0, tilt: 30, fov: 90 };
 
 // house3d: furniture tops (metres, matching three/furniture.js) that small devices stand on.
 const SURFACE_TOP = {
   coffeeTable: 0.4, tv: 0.46, tvStand: 0.46, nightstand: 0.5, sideboard: 0.76, desk: 0.76, diningSet: 0.76,
   dresser: 0.84, vanity: 0.86, kitchen: 0.9, island: 0.93, fridge: 1.92,
-  bookshelf: (f) => f.height ?? 1.8, wardrobe: (f) => f.height ?? 2.1,
+  // house3d: "wall" = the default inner wall height (built-in units)
+  bookshelf: (f) => (f.height === 'wall' ? 1.25 : f.height ?? 1.8), wardrobe: (f) => (f.height === 'wall' ? 1.25 : f.height ?? 2.1),
 };
 const SURFACE_SIZE = { coffeeTable: 0.58, tv: 0.4, tvStand: 0.4, nightstand: 0.4, sideboard: 0.42, desk: 0.65, diningSet: 1.0,
   dresser: 0.45, vanity: 0.5, kitchen: 0.62, island: 0.86, fridge: 0.68, bookshelf: 0.32, wardrobe: 0.6 };
@@ -105,7 +110,8 @@ export const SERVICES = {
   hue: { name: 'Philips Hue', short: 'Hue' },
   homekit: { name: 'Apple Home', short: 'Apple Home' },
 };
-export const FLOOR_KINDS = ['oak', 'walnut', 'tile', 'stone'];
+// house3d: "none" leaves the rectangle without floor or slab (a stairwell, a double-height void)
+export const FLOOR_KINDS = ['oak', 'walnut', 'tile', 'stone', 'slab', 'none'];
 
 // A home on several floors lists them in "levels", lowest first: [{ id, name, wallHeight? }].
 // Rooms, furniture and openings say which one they are on with "level"; lamps and ACs are on
@@ -146,7 +152,7 @@ function need(cond, msg) {
 
 const isPoint = (p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
 
-export function normalize(raw) {
+export function normalize(raw, { strictCameras = false } = {}) {
   need(raw && typeof raw === 'object', 'Plan must be a JSON object');
   need(Array.isArray(raw.rooms) && raw.rooms.length > 0, 'Plan needs at least one room in "rooms"');
 
@@ -188,14 +194,20 @@ export function normalize(raw) {
     need(w > 0 && d > 0, `Room "${r.id}" has an empty rect`);
     return { id: r.id, partOf: r.partOf || null, name: r.name || r.id, x, z, w, d,
       floor: r.floor || 'oak', level: levelOf(r, `Room "${r.id}"`), hidden: r.hidden === true, active: r.active !== false,
-      showHuman: r.showHuman !== false };
+      showHuman: r.showHuman !== false, ownFloor: Boolean(r.floor), floorColor: r.floorColor || null,
+      floorY: Number.isFinite(r.floorY) ? r.floorY : 0, outdoor: r.outdoor === true };
   });
   const mains = new Map(rawRooms.filter((r) => !r.partOf).map((r) => [r.id, r]));
   for (const r of rawRooms) {
     const main = r.partOf ? mains.get(r.partOf) : r;
     need(main, `Room "${r.id}" is part of unknown room "${r.partOf}"`);
     roomParts.push({ id: main.id, part: r.id, name: main.name, x: r.x, z: r.z, w: r.w, d: r.d,
-      floor: r.partOf ? main.floor : r.floor, level: main.level, active: main.active });
+      // house3d: a part with its own "floor" keeps it (a floorless stairwell next to a landing)
+      floor: r.partOf && !r.ownFloor ? main.floor : r.floor, level: main.level, active: main.active,
+      floorColor: r.partOf && !r.ownFloor ? main.floorColor : r.floorColor,
+      floorY: r.partOf && !r.ownFloor ? main.floorY : r.floorY,
+      // house3d: "outdoor": true, a garden: no roof for the sun over it
+      outdoor: main.outdoor });
   }
   const rooms = [...mains.values()].map((m) => {
     const ps = roomParts.filter((p) => p.id === m.id);
@@ -213,7 +225,8 @@ export function normalize(raw) {
   const openings = (raw.openings || []).map((o, i) => {
     need(isPoint(o.from) && isPoint(o.to), `Opening #${i + 1} needs "from" and "to" points`);
     need(o.from[0] === o.to[0] || o.from[1] === o.to[1], `Opening #${i + 1} must be axis-aligned`);
-    return { type: o.type || 'door', from: o.from, to: o.to, sill: o.sill ?? 0.85, head: o.head ?? 2.1, level: levelOf(o, `Opening #${i + 1}`) };
+    return { type: o.type || 'door', from: o.from, to: o.to, sill: o.sill ?? 0.85, head: o.head ?? 2.1, level: levelOf(o, `Opening #${i + 1}`),
+      curb: o.curb !== false }; // house3d: "curb": false, an open edge with no curb
   });
 
   const lights = (raw.lights || []).map((l0) => {
@@ -227,7 +240,9 @@ export function normalize(raw) {
       name: l.name || l.id,
       rot: l.rot || 0,
       capabilities: l.capabilities || [], // plain smart plugs: on/off only
-      level: roomLevel.get(l.room),
+      // house3d: "level" hangs a fixture on another floor than its room's (a curtain of a
+      // double-height void, listed under the room below but hung on the glass of the floor above)
+      level: l0.level && levelIds.has(l0.level) ? l0.level : roomLevel.get(l.room),
       ...house3dKind(l),
     };
   });
@@ -250,7 +265,7 @@ export function normalize(raw) {
       if (at && at.d < 0.6) { out.pos = at.pos; out.rot = at.rot; }
       out.y = l.y ?? PLATE_Y[l.type];
     }
-    if (out.dumb || out.device) out.capabilities = [];
+    if (out.dumb || (out.device && l.type !== 'curtain' && l.type !== 'skylight')) out.capabilities = [];
     if (l.type === 'tv') out.color = l.color || '#7fb0ff';
     if (l.type === 'washer') out.color = l.color || '#9cc8ff';   // running: a cool-lit drum
     if (l.type === 'dryer') out.color = l.color || '#ffb27a';    // running: a warm one
@@ -277,6 +292,34 @@ export function normalize(raw) {
     need(typeof s.id === 'string' && s.id, 'A scene is missing an "id"');
     return { id: s.id, name: s.name || s.id, icon: s.icon || 'sun', lights: s.lights || {}, acs: s.acs || {}, toggle: s.toggle === true };
   });
+
+  // An older editor can remove a room without knowing about its cameras. Keep the
+  // dashboard usable; only an editor validating a plan for saving rejects the bad entry.
+  const cameras = [];
+  function cameraIssue(error) {
+    if (strictCameras || !(error instanceof ConfigError)) throw error;
+    console.warn(`[house3d] Skipping invalid camera data: ${error.message}`);
+  }
+  function normalizeCamera(c) {
+    need(c && typeof c === 'object', 'A camera must be a JSON object');
+    const room = mainOf.get(c.room);
+    need(roomIds.has(room), `Camera "${c.id}" refers to unknown room "${c.room}"`);
+    need(isPoint(c.pos), `Camera "${c.id}" needs "pos": [x, z]`);
+    need(c.entity == null || c.entity === '' || (typeof c.entity === 'string' && /^camera\.[a-z0-9_]+$/.test(c.entity)),
+      `Camera "${c.id}" needs a camera.* entity`);
+    const { y, rot, tilt, fov } = { ...CAMERA_DEFAULTS, ...c };
+    need([y, rot, tilt, fov].every(Number.isFinite), `Camera "${c.id}" needs numeric y, rot, tilt and fov`);
+    need(fov > 0 && fov <= 360, `Camera "${c.id}" needs a field of view greater than 0 and at most 360°`);
+    unique(c.id, 'A camera'); // A rejected camera must not claim the id of a valid one.
+    return { ...c, room, level: roomLevel.get(room), name: c.name || c.id, y, rot, tilt, fov };
+  }
+  if (raw.cameras != null && !Array.isArray(raw.cameras)) {
+    cameraIssue(new ConfigError('Plan "cameras" must be an array'));
+  } else {
+    for (const c of raw.cameras ?? []) {
+      try { cameras.push(normalizeCamera(c)); } catch (error) { cameraIssue(error); }
+    }
+  }
 
   const furniture = (raw.furniture || []).map((f, i) => {
     const level = levelOf(f, `Furniture #${i + 1}`);
@@ -305,6 +348,8 @@ export function normalize(raw) {
     camera: { azimuth: raw.camera?.azimuth ?? 34, elevation: raw.camera?.elevation ?? 47 },
     outdoorTemp: raw.outdoorTemp ?? 27,
     north: Number.isFinite(raw.north) ? raw.north : 0, // house3d: true north, ° clockwise from the plan's up
+    // house3d: how strong daylight is (sun, light through the windows, glowing glass); 1 = as designed
+    daylight: Number.isFinite(raw.daylight) ? Math.max(0, raw.daylight) : 1,
     levels,
     rooms,
     roomParts,
@@ -313,6 +358,7 @@ export function normalize(raw) {
     lights,
     acs,
     scenes,
+    cameras,
     bounds: all,
   };
 }

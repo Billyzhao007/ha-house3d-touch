@@ -5,6 +5,8 @@
 // and state updates arrive through the frontend's own websocket subscription.
 // Ported from core/Sources/HouseCore/HomeAssistantService.swift (reading / calls).
 
+import { T } from './ui/strings.js';
+
 const LINK = 'homeassistant';
 
 /** The Home Assistant frontend's `hass`, when this page is framed by it (or handed one). */
@@ -57,6 +59,13 @@ export function lightReading(s) {
   if (offline(s)) return null;
   const a = s.attributes || {};
   if (s.entity_id?.startsWith('media_player.')) return { on: !['off', 'standby'].includes(s.state) }; // on, idle, playing…
+  // house3d: a cover (curtain): open = on, its position (0..100, 100 = open) = brightness;
+  // `moving` (the motor is travelling) keeps this view's own target on screen until it stops (store.js)
+  if (s.entity_id?.startsWith('cover.')) {
+    const pos = Number.isFinite(a.current_position) ? a.current_position : s.state === 'closed' ? 0 : 100;
+    const moving = s.state === 'opening' || s.state === 'closing';
+    return pos > 0 ? { on: true, brightness: clamp(pos / 100, 0.01, 1), moving } : { on: false, moving };
+  }
   const light = { on: s.state === 'on' };
   if (s.state === 'on' && Number.isFinite(a.brightness)) light.brightness = clamp(a.brightness / 255, 0.05, 1);
   if (a.color_mode === 'color_temp' && Number.isFinite(a.color_temp_kelvin)) {
@@ -163,6 +172,13 @@ export function callsFor(entity, patch, current, stateObj, states = null) {
     if (fade) return [['script', 'turn_on', { entity_id: FADE_SCRIPT, variables: { lights: entity, to: fade, seconds: FADE_SECONDS } }]];
     return [call('turn_on', data)];
   }
+  if (domain === 'cover') { // house3d: curtains
+    // "pos" is a day-night shade's real position (down to 0 = all sheer); brightness stops at 1 %
+    const to = Number.isFinite(patch.pos) ? patch.pos : patch.brightness;
+    if (Number.isFinite(to)) return [call('set_cover_position', { position: Math.round(to * 100) })];
+    if (typeof patch.on === 'boolean') return [call(patch.on ? 'open_cover' : 'close_cover')];
+    return [];
+  }
   if (domain !== 'climate') return [];
 
   const a = stateObj?.attributes || {};
@@ -194,7 +210,13 @@ const devices = new Map(); // plan device id -> { kind, entity, sensor }
 export function bindPlan(config) {
   devices.clear();
   const ha = (l) => (l?.service === LINK && l.id ? l.id : null);
-  for (const l of config.lights) if (ha(l.link)) devices.set(l.id, { kind: 'light', entity: l.link.id });
+  for (const l of config.lights) {
+    if (!ha(l.link)) continue;
+    // house3d: "close" on a day-night shade means its most private position (closedAt), not 0 (all sheer)
+    // (0.05 without a closedAt, as ui/mini.js and store.js assume)
+    const closeTo = l.type === 'curtain' && l.kind === 'dayNight' ? (Number.isFinite(l.closedAt) ? l.closedAt : 0.05) : null;
+    devices.set(l.id, { kind: 'light', entity: l.link.id, closeTo });
+  }
   for (const a of config.acs) {
     if (ha(a.link) || ha(a.sensor)) devices.set(a.id, { kind: 'ac', entity: ha(a.link), sensor: ha(a.sensor) });
   }
@@ -202,12 +224,21 @@ export function bindPlan(config) {
 
 export const isLinkedHere = (id) => devices.has(id);
 
+/** house3d: a linked item's entity is unavailable, unknown or missing (commands cannot reach it). */
+export function entityOffline(id) {
+  const dev = devices.get(id);
+  const hass = getHass();
+  if (!dev?.entity || !hass?.states) return false;
+  return offline(hass.states[dev.entity]);
+}
+
 /** Sends one store command to Home Assistant. Rejects when HA refuses, so the store rolls back. */
 export async function command({ id, patch, state }) {
   const dev = devices.get(id);
   const hass = getHass();
   if (!dev?.entity || !hass) return; // simulated device
-  const calls = callsFor(dev.entity, patch, state, hass.states[dev.entity], hass.states);
+  const p = dev.closeTo != null && patch.on === false && !Number.isFinite(patch.brightness) && !Number.isFinite(patch.pos) ? { brightness: dev.closeTo } : patch;
+  const calls = callsFor(dev.entity, p, state, hass.states[dev.entity], hass.states);
   for (const [domain, service, data] of calls) {
     const { entity_id, ...rest } = data;
     await hass.callService(domain, service, rest, { entity_id });
@@ -218,6 +249,45 @@ export async function command({ id, patch, state }) {
 // (the store asks once a command has settled, see store.onSettled).
 const stale = new Set();
 export const resync = (id) => { stale.add(id); };
+/** house3d: every linked item is reported again (after the connection came back). */
+export const resyncAll = () => { for (const id of devices.keys()) stale.add(id); };
+
+/**
+ * house3d: the link to Home Assistant. cb('ok' | 'lost' | 'none') whenever it changes: 'none' = this
+ * page is not framed by Home Assistant (the demo: simulated devices, nothing to lose), 'lost' = it
+ * was and the frontend's websocket is down (hass.connected false), the frame lost its `hass`, or the
+ * device is offline.
+ */
+export function watchConnection(cb, { interval = 1000 } = {}) {
+  let last = null;
+  let seen = false;
+  const tick = () => {
+    const hass = getHass();
+    if (hass) seen = true;
+    const state = !seen ? 'none' : !hass || hass.connected === false || navigator.onLine === false ? 'lost' : 'ok';
+    if (state !== last) { last = state; cb(state); }
+  };
+  tick();
+  const t = setInterval(tick, interval);
+  window.addEventListener('online', tick);
+  window.addEventListener('offline', tick);
+  return () => { clearInterval(t); window.removeEventListener('online', tick); window.removeEventListener('offline', tick); };
+}
+
+/** house3d: Home Assistant scenes assigned to an area named like one of `names` (a room's): [{ id, name }]. */
+export function scenesFor(names) {
+  const hass = getHass();
+  if (!hass?.states || !hass.areas) return [];
+  const want = new Set(names);
+  const out = [];
+  for (const [eid, s] of Object.entries(hass.states)) {
+    if (!eid.startsWith('scene.')) continue;
+    const e = hass.entities?.[eid];
+    const area = e?.area_id || hass.devices?.[e?.device_id]?.area_id;
+    if (area && (want.has(hass.areas[area]?.name) || want.has(area))) out.push({ id: eid, name: s.attributes?.friendly_name || eid });
+  }
+  return out.slice(0, 6);
+}
 
 /** Watches the linked entities and reports their changes as `applyRemote` updates. */
 export function watch(apply, { interval = 250 } = {}) {
@@ -240,6 +310,12 @@ export function watch(apply, { interval = 250 } = {}) {
       seen.set(id, { s, t });
       if (dev.kind === 'light') {
         const r = lightReading(s);
+        // house3d: a day-night shade is "on" (open) only above its private position; "pos" keeps
+        // where it really is (down to 0 = all sheer) for the 3D model
+        if (r && dev.closeTo != null) {
+          r.pos = r.on ? (r.brightness ?? 1) : 0;
+          r.on = r.pos > dev.closeTo + 0.005;
+        }
         if (r) { update.lights[id] = r; any = true; }
       } else {
         const r = s ? acReading(s) : null;
@@ -358,14 +434,52 @@ export async function setGroup(entity, on) {
   await hass.callService(domain, on ? 'turn_on' : 'turn_off', {}, { entity_id: entity });
 }
 
-/** Calls back with Home Assistant's sun ({ azimuth, elevation, state }) whenever it moves. */
+/**
+ * The sun ({ azimuth, elevation } in degrees; azimuth from north, clockwise) at `date` seen from
+ * latitude / longitude (degrees) — the low-precision solar position of the Astronomical Almanac,
+ * good to ~1° (plenty for light and shadows).
+ */
+export function sunPosition(date, lat, lon) {
+  const r = Math.PI / 180;
+  const d = (date.getTime() - Date.UTC(2000, 0, 1, 12)) / 864e5;     // days since J2000.0
+  const g = (357.529 + 0.98560028 * d) * r;                            // mean anomaly
+  const q = 280.459 + 0.98564736 * d;                                  // mean longitude
+  const L = (q + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * r;    // ecliptic longitude
+  const e = (23.439 - 0.00000036 * d) * r;                             // obliquity
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L));
+  const dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const gmst = ((18.697374558 + 24.06570982441908 * d) % 24) * 15 * r;
+  const ha = gmst + lon * r - ra;                                      // hour angle
+  const la = lat * r;
+  const el = Math.asin(Math.sin(la) * Math.sin(dec) + Math.cos(la) * Math.cos(dec) * Math.cos(ha));
+  const az = Math.atan2(-Math.sin(ha), Math.tan(dec) * Math.cos(la) - Math.sin(la) * Math.cos(ha));
+  return { azimuth: ((az / r) + 360) % 360, elevation: el / r };
+}
+
+/**
+ * Calls back with Home Assistant's sun ({ azimuth, elevation, state }) whenever it moves. Without
+ * a sun.sun entity (the sun integration off, or no Home Assistant: the demo) the sun is worked out
+ * from the clock — at Home Assistant's location if known, else at 31° N and the longitude of the
+ * device's time zone — so the model still shows day by day.
+ */
 export function watchSun(cb, { interval = 5000 } = {}) {
   let last = null;
+  let lastEl = NaN;
   const tick = () => {
-    const s = getHass()?.states?.['sun.sun'];
-    if (!s || s === last) return;
-    last = s;
-    cb({ azimuth: Number(s.attributes.azimuth), elevation: Number(s.attributes.elevation), state: s.state });
+    const hass = getHass();
+    const s = hass?.states?.['sun.sun'];
+    if (s) {
+      if (s === last) return;
+      last = s;
+      cb({ azimuth: Number(s.attributes.azimuth), elevation: Number(s.attributes.elevation), state: s.state });
+      return;
+    }
+    const lat = Number.isFinite(hass?.config?.latitude) ? hass.config.latitude : 31;
+    const lon = Number.isFinite(hass?.config?.longitude) ? hass.config.longitude : -new Date().getTimezoneOffset() / 4;
+    const p = sunPosition(new Date(), lat, lon);
+    if (Math.abs(p.elevation - lastEl) < 0.5) return; // ~2 min of sun travel: one redraw, not a stream
+    lastEl = p.elevation;
+    cb({ ...p, state: p.elevation > 0 ? 'above_horizon' : 'below_horizon' });
   };
   tick();
   const t = setInterval(tick, interval);
@@ -386,18 +500,19 @@ export function deviceModel(entity) {
 /** Calls a media_player service on an entity (volume, mute, source, sound mode, play/pause…). */
 export async function mediaCall(entity, service, data = {}) {
   const hass = getHass();
-  if (!hass) throw new Error('Not connected to Home Assistant');
+  if (!hass) throw new Error(T.notConnected);
   await hass.callService('media_player', service, data, { entity_id: entity });
 }
 
 /** Any Home Assistant service on an entity (remote.send_command, script.…). */
 export async function serviceCall(domain, service, data = {}, entity = null) {
   const hass = getHass();
-  if (!hass) throw new Error('Not connected to Home Assistant');
+  if (!hass) throw new Error(T.notConnected);
   await hass.callService(domain, service, data, entity ? { entity_id: entity } : undefined);
 }
 
-/** Live state of every presence sensor in the plan: cb(id, { present, moving, distance (m), inBed }). */
+/** Live state of every presence sensor in the plan: cb(id, { present, moving, distance (m), inBed, since }).
+ *  house3d: `since` = when the sensor last turned on (ms; the latest of its entities that are on), or null. */
 export function watchPresence(config, cb, { interval = 500 } = {}) {
   const items = config.lights.filter((l) => l.type === 'presence' && (l.presence || l.inBed));
   if (!items.length) return () => {};
@@ -411,8 +526,12 @@ export function watchPresence(config, cb, { interval = 500 } = {}) {
       let m = dist ? Number(dist.state) : NaN;
       const unit = dist?.attributes?.unit_of_measurement;
       if (unit === 'cm') m /= 100; else if (unit === 'mm') m /= 1000; else if (unit === 'ft') m *= 0.3048;
-      const s = { present: on(st[l.presence]), moving: on(st[l.moving]), distance: Number.isFinite(m) ? Math.round(m * 20) / 20 : null,
-        inBed: on(st[l.inBed]) };
+      // house3d: "presenceAny" lists more sensors watching the same room; any of them on = one figure
+      const present = on(st[l.presence]) || (Array.isArray(l.presenceAny) && l.presenceAny.some((e) => on(st[e])));
+      const ons = [l.presence, ...(Array.isArray(l.presenceAny) ? l.presenceAny : []), l.inBed].filter((e) => e && on(st[e]));
+      const since = ons.length ? Math.max(...ons.map((e) => Date.parse(st[e].last_changed) || 0)) : null;
+      const s = { present, moving: on(st[l.moving]), distance: Number.isFinite(m) ? Math.round(m * 20) / 20 : null,
+        inBed: on(st[l.inBed]), since };
       const key = JSON.stringify(s);
       if (last.get(l.id) !== key) { last.set(l.id, key); cb(l.id, s); }
     }

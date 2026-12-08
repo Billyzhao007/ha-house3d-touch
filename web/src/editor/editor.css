@@ -115,6 +115,14 @@ html.mode-editor, html.mode-editor body { user-select: none; }
 .p-ac .flow { stroke: #5db2ff; stroke-width: 0.04; stroke-linecap: round; opacity: 0.6; fill: none; pointer-events: none; }
 .p-ac.sel rect { stroke: #fff; stroke-width: 0.07; }
 
+.p-camera { cursor: move; }
+.p-camera .fov { fill: rgba(80, 220, 195, 0.12); stroke: rgba(110, 230, 215, 0.6); stroke-width: 0.035; pointer-events: none; }
+.p-camera .mount { fill: #1c4645; stroke: #75e3cf; stroke-width: 0.04; }
+.p-camera .p-glyph { color: #bcffef; }
+.p-camera.sel .mount { stroke: white; stroke-width: 0.07; }
+.p-camera.sel .fov { fill: rgba(80, 220, 195, 0.23); stroke: #75e3cf; }
+.camera-snapshot { max-width: 100%; height: auto; border-radius: 8px; }
+
 .p-light { cursor: move; }
 .p-light circle, .p-light rect { fill: #ffb46b; stroke: #0a0e1a; stroke-width: 0.04; }
 .p-light .halo { fill: rgba(255, 180, 107, 0.16); stroke: none; }
@@ -566,11 +574,6 @@ html.ios.mode-editor body { background: var(--bg); }
 @media (prefers-reduced-motion: reduce) {
   .p-sheet, .p-modal, .editor.phone .canvas, .p-scrim { transition-duration: 1ms; }
 }
-
-/* house3d: scan proposal checklist */
-.inspector label.prop-row { display: flex; align-items: baseline; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,.05); cursor: pointer; }
-.inspector label.prop-row input { flex: none; }
-.inspector label.prop-row .row-sub { opacity: .7; font-size: 12px; }
 
 /* house3d: rooms made of parts are outlined as one shape; device symbols */
 .p-room.united rect { stroke: none; }

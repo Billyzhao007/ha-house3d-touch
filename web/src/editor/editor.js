@@ -3,7 +3,7 @@
 // real devices. On a phone the same pieces are laid out for a finger: the plan fills the
 // screen, the inspector is a sheet from the bottom, pinch zooms and drag pans.
 import './editor.css';
-import { normalize, loadRawConfig, LIGHT_KINDS, FLOOR_KINDS, isLinked, levelsOf, RESTING, surfaceUnder, hasFixedColour, ledState } from '../config.js';
+import { normalize, loadRawConfig, LIGHT_KINDS, FLOOR_KINDS, CAMERA_DEFAULTS, isLinked, levelsOf, RESTING, surfaceUnder, hasFixedColour, ledState } from '../config.js';
 import { createWorld } from '../three/world.js';
 import { FURNITURE_TYPES, footprint } from '../three/furniture.js';
 import { h, clamp } from '../ui/dom.js';
@@ -21,9 +21,9 @@ const sv = (tag, attrs = {}, ...kids) => {
   return el;
 };
 
-const KEYS = { room: 'rooms', light: 'lights', ac: 'acs', furniture: 'furniture', opening: 'openings', scene: 'scenes' };
-const TITLES = { room: 'Rooms', light: 'Lights', ac: 'Air conditioners', furniture: 'Furniture', opening: 'Doors & windows', scene: 'Scenes' };
-const FLOOR_FILL = { oak: '#4a3d2e', walnut: '#3c2f28', tile: '#39424b', stone: '#30353c' };
+const KEYS = { room: 'rooms', light: 'lights', ac: 'acs', camera: 'cameras', furniture: 'furniture', opening: 'openings', scene: 'scenes' };
+const TITLES = { room: 'Rooms', light: 'Lights', ac: 'Air conditioners', camera: 'Cameras', furniture: 'Furniture', opening: 'Doors & windows', scene: 'Scenes' };
+const FLOOR_FILL = { oak: '#4a3d2e', walnut: '#3c2f28', tile: '#39424b', stone: '#30353c', slab: '#3b444d', none: '#15181f' };
 const WALLS = ['north', 'east', 'south', 'west'];
 const LEVEL_NAMES = ['Ground floor', 'First floor', 'Second floor', 'Third floor', 'Fourth floor', 'Fifth floor'];
 const HANDLES = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] };
@@ -131,25 +131,6 @@ export async function bootEditor(root) {
     onOpen: (service) => (isPhone && service ? post('openConnection', { service })
       : select(service ? { kind: 'service', service } : { kind: 'connections' })),
   });
-  // house3d: a scan proposal (from the photo pipeline) to review: ?proposal=<job id>, or
-  // ?proposalUrl=<json> for a local file. Nothing changes until "Apply selected".
-  let proposal = null;
-  (async () => {
-    const q = new URLSearchParams(location.search);
-    try {
-      if (q.get('proposalUrl')) proposal = await (await fetch(q.get('proposalUrl'))).json();
-      else if (q.get('proposal') && getHass()) {
-        const cfg = await getHass().callWS({ type: 'lovelace/config', url_path: 'house3d-scans' });
-        proposal = (cfg.jobs || []).find((j) => j.id === q.get('proposal'))?.proposal || null;
-      }
-    } catch (e) { toast(`Could not load the scan proposal: ${e.message || e}`, true); }
-    if (proposal) {
-      for (const m of proposal.moves || []) m.take ??= m.views >= 2;
-      for (const a of proposal.adds || []) a.take ??= false;
-      select({ kind: 'proposal' });
-    }
-  })();
-
   // Smart Life signed in or out on its own screen: the overview and the pickers follow.
   const smartLifeChanged = () => links.refreshInfo().then(() => links.load({ quiet: true }));
 
@@ -260,6 +241,10 @@ export async function bootEditor(root) {
   const levelRooms = (id = level) => doc.rooms.filter((r) => (r.level ?? firstLevel()) === id);
   // The floor an item is on; null for a scene, which is for the whole home.
   function levelOf(kind, item) {
+    if (kind === 'camera') {
+      const room = doc.rooms.find((r) => r.id === item.room);
+      return room?.partOf ? roomLevel(room.partOf) : room?.level ?? firstLevel();
+    }
     if (kind === 'light' || kind === 'ac') return roomLevel(item.room);
     if (kind === 'room' || kind === 'furniture' || kind === 'opening') return item.level ?? firstLevel();
     return null;
@@ -506,6 +491,7 @@ export async function bootEditor(root) {
       ['outlet', 'outlet', 'Outlet', () => add('light', { type: 'outlet' })],
       ['device', 'appliance', 'Device', () => add('light', { type: 'ceilingFan' })],
       ['ac', 'ac', 'Air conditioner', () => add('ac')],
+      ['camera', 'camera', 'Camera', () => add('camera')],
       ['door', 'opening', 'Door', () => add('opening', { type: 'door' })],
       ['window', 'window', 'Window', () => add('opening', { type: 'window' })],
       ['stairs', 'stairs', 'Stairs', () => add('furniture', { type: 'stairs' })],
@@ -522,13 +508,14 @@ export async function bootEditor(root) {
   /* ---------- validation + preview ---------- */
 
   let valid = null;
+  const validatePlan = (raw) => normalize(structuredClone(raw), { strictCameras: true });
   function validate() {
     try {
-      valid = normalize(structuredClone(doc));
-      const linked = [...doc.lights, ...doc.acs].filter(isLinked).length;
+      valid = validatePlan(doc);
+      const linked = [...doc.lights, ...doc.acs].filter(isLinked).length + doc.cameras.filter((c) => c.entity).length;
       status.className = 'status';
       const floors = levelList().length > 1 ? `${levelList().length} floors · ` : '';
-      status.replaceChildren(h('span.ok', '●'), ` ${floors}${doc.rooms.length} rooms · ${doc.lights.length} lights · ${doc.acs.length} ACs · `,
+      status.replaceChildren(h('span.ok', '●'), ` ${floors}${doc.rooms.length} rooms · ${doc.lights.length} lights · ${doc.acs.length} ACs · ${doc.cameras.length} cameras · `,
         `${linked} linked to real devices`, dirty ? h('span.dirty', ' · unsaved changes') : '');
     } catch (e) {
       valid = null;
@@ -588,6 +575,7 @@ export async function bootEditor(root) {
     if (kind === 'room') return [`${item.partOf ? '↳ ' : ''}${item.name || item.id}`, `${fix(item.rect[2])} × ${fix(item.rect[3])} m`];
     if (kind === 'light') return [item.name || item.id, `${roomName(item.room)} · ${item.type}`];
     if (kind === 'ac') return [item.name || item.id, `${roomName(item.room)} · ${item.wall} wall`];
+    if (kind === 'camera') return [item.name || item.id, roomName(item.room)];
     if (kind === 'furniture') return [item.type, roomName(roomAt(item.pos)?.id) || '—'];
     if (kind === 'opening' && !item.to) return [item.type || 'door', ''];
     if (kind === 'opening') return [item.type || 'door', `${fix(Math.hypot(item.to[0] - item.from[0], item.to[1] - item.from[1]))} m`];
@@ -601,9 +589,6 @@ export async function bootEditor(root) {
     const nodes = [h(`button.row.home-row${sel.kind === 'home' ? '.active' : ''}`, { onclick: () => select({ kind: 'home' }) },
       icon('home', 15), h('span.row-name', 'Home settings')),
     links.sidebarRow(sel.kind === 'connections' || sel.kind === 'service', () => select({ kind: 'connections' }))];
-    if (proposal) nodes.push(h(`button.row.home-row${sel.kind === 'proposal' ? '.active' : ''}`, { onclick: () => select({ kind: 'proposal' }) },
-      icon('camera', 15), h('span.row-name', 'Scan proposal'),
-      h('span.pill.on', `${(proposal.moves || []).length + (proposal.adds || []).length}`)));
     const list = levelList();
     nodes.push(h('div.group', h('span', 'Floors'), h('span.n', list.length),
       h('button.add', { title: 'Add a floor', 'aria-label': 'Add a floor', onclick: () => addLevel() }, icon('plus', 14, 2.4))));
@@ -625,8 +610,9 @@ export async function bootEditor(root) {
         const [name, sub] = rowLabel(kind, item);
         const active = sel.kind === kind && sel.index === index;
         nodes.push(h(`div.row${active ? '.active' : ''}`, { role: 'button', tabindex: 0, onclick: () => select({ kind, index }) },
+          kind === 'camera' ? icon('camera', 15) : null,
           h('span.row-name', name),
-          isLinked(item) ? h('span.linked', { title: 'Linked to a real device' }, icon('link', 12, 2.2)) : null,
+          (kind === 'camera' ? item.entity : isLinked(item)) ? h('span.linked', { title: 'Linked to a real device' }, icon('link', 12, 2.2)) : null,
           h('span.row-sub', sub),
           item.critical ? h('span.critical', { title: 'Critical: bulk actions leave it alone' }, icon('lock', 12, 2.2)) : null, // house3d
           h('button.del', { title: 'Remove', 'aria-label': `Remove ${name}`, onclick: (e) => { e.stopPropagation(); remove(kind, index); } }, icon('close', 13, 2.4))));
@@ -638,7 +624,7 @@ export async function bootEditor(root) {
   }
 
   function uniqueId(base) {
-    const ids = new Set([...doc.rooms, ...doc.lights, ...doc.acs, ...doc.scenes].map((x) => x.id));
+    const ids = new Set([...doc.rooms, ...doc.lights, ...doc.acs, ...doc.cameras, ...doc.scenes].map((x) => x.id));
     if (!ids.has(base)) return base;
     for (let i = 2; ; i++) if (!ids.has(`${base}${i}`)) return `${base}${i}`;
   }
@@ -664,6 +650,9 @@ export async function bootEditor(root) {
       // A plate starts on the room's north wall (it snaps to the nearest wall when moved).
       const pos = t === 'switch' || t === 'outlet' ? [center[0], room.rect[1]] : freeSpot(room, center);
       list.push({ id: uniqueId(`${room.id}.${base}`), name: names[t] || 'New light', room: room.id, type: t, pos, capabilities: [] });
+    } else if (kind === 'camera') {
+      if (!room) return toast('Add a room first', true);
+      list.push({ id: uniqueId(`${room.id}.cam`), name: 'New camera', room: room.id, pos: center, ...CAMERA_DEFAULTS });
     } else if (kind === 'ac') {
       if (!room) return toast('Add a room first', true);
       list.push({ id: uniqueId(`${room.id}.ac`), name: `${room.name} AC`, room: room.id, wall: 'north', pos: [center[0], room.rect[1]], y: 2.2 });
@@ -702,9 +691,10 @@ export async function bootEditor(root) {
       copy.id = uniqueId(item.id);
       copy.name = `${item.name || item.id} 2`;
       copy.rect[0] = fix(item.rect[0] + item.rect[2]);
-    } else if (kind === 'light' || kind === 'ac') {
+    } else if (kind === 'light' || kind === 'ac' || kind === 'camera') {
       copy.id = uniqueId(item.id);
       for (const key of ['tuya', 'link', 'sensor']) delete copy[key];
+      if (kind === 'camera') delete copy.entity;
       if (kind === 'ac') {
         const along = item.wall === 'north' || item.wall === 'south' ? 0 : 1;
         copy.pos[along] = fix(copy.pos[along] + 1.1);
@@ -730,7 +720,7 @@ export async function bootEditor(root) {
   // Turns furniture or a lamp a quarter (or, with `step`, a little).
   function rotate(step = 90) {
     const item = sel.index != null ? doc[KEYS[sel.kind]]?.[sel.index] : null;
-    if (!item || !['furniture', 'light'].includes(sel.kind)) return;
+    if (!item || !TWISTS.includes(sel.kind)) return;
     snapshot(`rotate${sel.kind}${sel.index}`);
     item.rot = (((item.rot || 0) + step) % 360 + 540) % 360 - 180;
     touch();
@@ -757,7 +747,7 @@ export async function bootEditor(root) {
     }
     doc.rooms.push(next);
     const inNext = ([px, pz]) => px >= next.rect[0] && px <= next.rect[0] + next.rect[2] && pz >= next.rect[1] && pz <= next.rect[1] + next.rect[3];
-    for (const dev of [...doc.lights, ...doc.acs]) if (dev.room === room.id && inNext(dev.pos)) dev.room = next.id;
+    for (const dev of [...doc.lights, ...doc.acs, ...doc.cameras]) if (dev.room === room.id && inNext(dev.pos)) dev.room = next.id;
     const mid = across ? [fix(x + cut), fix(z + d / 2)] : [fix(x + w / 2), fix(z + cut)];
     const door = across ? { from: [mid[0], fix(mid[1] - 0.45)], to: [mid[0], fix(mid[1] + 0.45)] } : { from: [fix(mid[0] - 0.45), mid[1]], to: [fix(mid[0] + 0.45), mid[1]] };
     doc.openings.push(stamp({ type: 'door', ...door, ...(room.level ? { level: room.level } : {}) }));
@@ -809,6 +799,7 @@ export async function bootEditor(root) {
     doc.rooms = doc.rooms.filter((r) => !ids.has(r.id));
     doc.lights = doc.lights.filter((l) => !ids.has(l.room));
     doc.acs = doc.acs.filter((a) => !ids.has(a.room));
+    doc.cameras = doc.cameras.filter((c) => !ids.has(c.room));
     forgetDevices();
   }
 
@@ -970,6 +961,20 @@ export async function bootEditor(root) {
       kids.push(g);
     });
 
+    doc.cameras.forEach((c, i) => {
+      if (!here('camera', c)) return;
+      const fov = clamp(c.fov ?? CAMERA_DEFAULTS.fov, 0, 360);
+      const half = fov * Math.PI / 360;
+      const dx = 3 * Math.sin(half), dz = 3 * Math.cos(half);
+      kids.push(sv('g', {
+        class: `p-camera${isSel('camera', i) ? ' sel' : ''}`, 'data-kind': 'camera', 'data-index': i,
+        transform: `translate(${c.pos[0]} ${c.pos[1]}) rotate(${-(c.rot || 0)})`,
+      }, fov === 360 ? sv('circle', { r: 3, class: 'fov' })
+        : sv('path', { class: 'fov', d: `M0 0L${dx} ${dz}A3 3 0 ${fov > 180 ? 1 : 0} 1 ${-dx} ${dz}Z` }),
+      big ? sv('circle', { r: 0.58, class: 'hit' }) : null,
+      sv('circle', { r: 0.24, class: 'mount' }), planGlyph('camera', 0, 0, 0.33, c.rot || 0)));
+    });
+
     // Handles of what is selected, sized in screen pixels so they stay easy to grab at any zoom.
     const r = pixels(big ? 9 : 5.5);
     const reach = pixels(big ? 22 : 9);
@@ -1106,7 +1111,7 @@ export async function bootEditor(root) {
     const kind = el?.dataset.kind;
     plan.setPointerCapture(ev.pointerId);
     // house3d: the right button turns furniture, lamps and devices around their centre.
-    if (ev.button === 2 && (kind === 'furniture' || kind === 'light')) {
+    if (ev.button === 2 && TWISTS.includes(kind)) {
       const index = Number(el.dataset.index);
       if (!isSel(kind, index)) select({ kind, index });
       const item = doc[KEYS[kind]][index];
@@ -1149,6 +1154,7 @@ export async function bootEditor(root) {
       drag.riders = [
         ...doc.lights.filter((l) => l.room === item.id).map((o) => ({ o, pos: [...o.pos] })),
         ...doc.acs.filter((a) => a.room === item.id).map((o) => ({ o, pos: [...o.pos] })),
+        ...doc.cameras.filter((c) => c.room === item.id).map((o) => ({ o, pos: [...o.pos] })),
         ...doc.furniture.filter((f) => Array.isArray(f.pos) && here('furniture', f) && inside(f.pos)).map((o) => ({ o, pos: [...o.pos] })),
       ];
       drag.openings = doc.openings.filter((o) => here('opening', o) && inside(o.from) && inside(o.to)).map((o) => ({ o, from: [...o.from], to: [...o.to] }));
@@ -1184,7 +1190,7 @@ export async function bootEditor(root) {
 
   // house3d: two fingers twist an item (touch's right-drag): the first finger on it, the second
   // anywhere; the line between them turns it. Snaps to 15° when within 4° of a step, else 1°.
-  const TWISTS = ['furniture', 'light'];
+  const TWISTS = ['furniture', 'light', 'camera'];
   function startTwist(a, b) {
     const { kind: target, index } = drag;
     const item = doc[KEYS[target]][index];
@@ -1291,7 +1297,7 @@ export async function bootEditor(root) {
     } else {
       const item = doc[KEYS[drag.kind]][drag.index];
       item.pos = [fix(drag.pos[0] + dx), fix(drag.pos[1] + dz)];
-      if (drag.kind === 'light') {
+      if (drag.kind === 'light' || drag.kind === 'camera') {
         const room = roomAt(item.pos);
         if (room) item.room = room.id;
       }
@@ -1386,6 +1392,67 @@ export async function bootEditor(root) {
   // Linking to a real device: links.deviceSection / links.sensorSection (connections.js).
   const linkHooks = { snapshot: () => snapshot(), changed: (note) => { touch(); if (note) toast(note); } };
 
+  let cameraPreview = null;
+  function startCameraPreview(entity) {
+    let image = h('img.camera-snapshot', { alt: 'Camera snapshot', hidden: true });
+    const note = h('p.note', 'Loading snapshot…');
+    const element = section('Live snapshot', image, note);
+    let timer, pending;
+    const next = () => { timer = setTimeout(refresh, 2000); };
+    function unavailable() {
+      if (image.hidden) note.textContent = 'Snapshot unavailable.';
+      next();
+    }
+    function refresh() {
+      const hass = getHass();
+      const picture = hass?.states?.[entity]?.attributes?.entity_picture;
+      if (!picture) return unavailable();
+      const url = new URL(hass.hassUrl?.(picture) ?? picture, location.href);
+      url.searchParams.set('_ts', Date.now());
+      // A camera proxy can take several seconds. Keep the last good frame visible
+      // while a separate image loads the next one.
+      const frame = new Image();
+      frame.className = image.className;
+      frame.alt = image.alt;
+      pending = frame;
+      frame.onload = () => {
+        pending = null;
+        frame.onload = frame.onerror = null;
+        // Adopt the decoded image: copying its URL can refetch a no-store proxy response.
+        image.replaceWith(frame);
+        image = frame;
+        note.hidden = true;
+        next();
+      };
+      frame.onerror = () => { pending = null; unavailable(); };
+      frame.src = url.href;
+    }
+    function pause() {
+      clearTimeout(timer);
+      if (pending) {
+        pending.onload = pending.onerror = null;
+        pending.removeAttribute('src');
+        pending = null;
+      }
+    }
+    function resume() {
+      pause();
+      if (document.hidden) return;
+      refresh();
+    }
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('pagehide', pause);
+    window.addEventListener('pageshow', resume);
+    resume();
+    return { entity, element, stop() {
+      pause();
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('pagehide', pause);
+      window.removeEventListener('pageshow', resume);
+      image.removeAttribute('src');
+    } };
+  }
+
   // house3d: "ask before turning off" for any linked device; a TV / soundbar asks both ways by default.
   // house3d: a presence sensor's entities. Point it (Rotation / right-drag) the way it looks:
   // the figure stands at the measured distance in that direction.
@@ -1453,6 +1520,10 @@ export async function bootEditor(root) {
   function renderInspector() {
     const kind = sel.kind;
     const item = sel.index != null ? doc[KEYS[kind]]?.[sel.index] : null;
+    if (cameraPreview && (kind !== 'camera' || cameraPreview.entity !== item.entity)) {
+      cameraPreview.stop();
+      cameraPreview = null;
+    }
     const nodes = [];
     const head = (title, sub) => nodes.push(isPhone
       ? h('div.insp-head', h('div.insp-titles', h('h2', title), sub ? h('span', sub) : null), phone.headActions())
@@ -1470,10 +1541,10 @@ export async function bootEditor(root) {
         bind('True north, ° (clockwise from the plan’s up)', number(1), { ...prop(doc, 'north', 0), parse: parseNum }),
         h('p.note', 'Turns the sunlight: the 3D view follows Home Assistant’s sun (sun.sun) from this heading. The red N on the plan and on the 3D model’s base shows it.')),
       section('Graphics on this device',
-        bind('Quality', choice([['auto', `Automatic (now ${QUALITY.low ? 'low power' : 'full'})`], ['low', 'Low power (old tablets)'], ['high', 'Full (glow, lamp shadows)']]), {
+        bind('Quality', choice([['auto', `Automatic (now ${QUALITY.tier})`], ['low', 'Low power (old tablets)'], ['balanced', 'Balanced (A12 iPads, mid-range phones)'], ['high', 'Full (MSAA, more lamp shadows)']]), {
           get: () => pinnedQuality() || 'auto', set: (v) => { pinQuality(v === 'auto' ? null : v); toast('Reload the dashboard on this device to apply'); }, event: 'change',
         }),
-        h('p.note', `This device's graphics chip: ${QUALITY.gpu || 'unknown'}. Low power draws at normal resolution without the glow effect and lamp shadows (the sun still casts them). Stored on this device only.`)),
+        h('p.note', `This device's graphics chip: ${QUALITY.gpu || 'unknown'}. Low power and balanced shade fewer lamps at once and smooth edges with FXAA; low power also casts fewer lamp shadows. Stored on this device only.`)),
       section('Default camera',
         row(bind('Azimuth, °', number(1), { ...prop(doc.camera, 'azimuth', 34), parse: parseNum }),
           bind('Elevation, °', number(1), { ...prop(doc.camera, 'elevation', 47), parse: parseNum })),
@@ -1542,25 +1613,6 @@ export async function bootEditor(root) {
       nodes.push(h('div.insp-head.svc-head', links.tile(sel.service, 40),
         h('div', h('h2', links.title(sel.service)), h('span', links.blurb(sel.service)))));
       nodes.push(...[links.detail(sel.service, tuyaPanel)].flat());
-    } else if (kind === 'proposal' && proposal) {
-      const p = proposal;
-      head('Scan proposal', `${roomName(p.room)} · ${p.moves.length} moves · ${p.adds.length} additions`);
-      const al = p.alignment || {};
-      const check = (o, label, sub) => {
-        const box = h('input', { type: 'checkbox' });
-        box.checked = Boolean(o.take);
-        box.addEventListener('change', () => { o.take = box.checked; });
-        return h('label.prop-row', box, h('span', h('b', label), h('span.row-sub', ` ${sub}`)));
-      };
-      nodes.push(section('Moves',
-        p.moves.length ? p.moves.map((m) => check(m, m.name || m.cat, `${m.moved} m · seen in ${m.views} photo${m.views === 1 ? '' : 's'}`))
-          : h('p.note', 'Everything already sits where the photos show it.')),
-      section('Found, not on the plan',
-        p.adds.length ? p.adds.map((a) => check(a, a.cat, `at ${a.pos.map((v) => v.toFixed(1)).join(', ')} · ${a.views} photo${a.views === 1 ? '' : 's'}`))
-          : h('p.note', 'Nothing new.')),
-      section('Apply',
-        h('button.btn.primary.wide', { onclick: applyProposal }, icon('check', 14, 2.4), 'Apply selected'),
-        h('p.note', `Ticked by default: moves seen in 2+ photos. Applying only edits the plan here; check it, then “Save & apply”. Fit to the room: ${Math.round((al.outline_covered ?? 0) * 100)}% of the walls matched, ${Math.round((al.cameras_inside ?? 0) * 100)}% of the camera spots inside.`)));
     } else if (!item) {
       head('Nothing selected');
       if (isPhone) nodes.push(h('p.note', 'Tap a room, a lamp or anything else on the plan.'));
@@ -1682,6 +1734,22 @@ export async function bootEditor(root) {
       remoteSection(item),
       followSection(item),
       confirmSection(item));
+    } else if (kind === 'camera') {
+      head(item.name || item.id, `id: ${item.id}`);
+      const ids = Object.keys(getHass()?.states || {}).filter((id) => id.startsWith('camera.')).sort();
+      const numField = (label, key, step) => bind(label, number(step), { ...prop(item, key, CAMERA_DEFAULTS[key]), parse: parseNum });
+      if (item.entity?.startsWith('camera.')) cameraPreview ??= startCameraPreview(item.entity);
+      nodes.push(section('Camera',
+        bind('Name', text(), prop(item, 'name', '')),
+        bind('Room', choice(doc.rooms.map((r) => [r.id, r.name || r.id])), { ...prop(item, 'room'), event: 'change' }),
+        h('datalist', { id: 'dl-camera' }, ids.map((id) => h('option', { value: id }))),
+        bind('Camera entity (optional)', h('input', { type: 'text', spellcheck: 'false', list: 'dl-camera', placeholder: 'camera.…' }),
+          { ...optional(item, 'entity'), parse: (v) => v.trim(), event: 'change' })),
+      section('Mount & direction',
+        row(bind('X, m', number(), { ...at(item, 'pos', 0), parse: parseNum }), bind('Z, m', number(), { ...at(item, 'pos', 1), parse: parseNum })),
+        row(numField('Mount height, m', 'y', 0.05), numField('Rotation, °', 'rot', 1)),
+        row(numField('Tilt down, °', 'tilt', 1), numField('Field of view, °', 'fov', 1))),
+      cameraPreview?.element ?? section('Live snapshot', h('p.note', 'Link a camera entity to see its snapshot.')));
     } else if (kind === 'ac') {
       head(item.name || item.id, `id: ${item.id}`);
       nodes.push(section(item.type === 'thermostat' ? 'Thermostat' : 'Air conditioner',
@@ -1899,34 +1967,6 @@ export async function bootEditor(root) {
 
   /* ---------- file actions ---------- */
 
-  // house3d: turns the ticked parts of a scan proposal into plan edits.
-  function applyProposal() {
-    if (!proposal) return;
-    snapshot();
-    let n = 0;
-    const r2 = (p) => p.map((v) => fix(round(v, 0.05)));
-    for (const m of proposal.moves.filter((x) => x.take)) {
-      const list = m.kind === 'furniture' ? doc.furniture : m.kind === 'ac' ? doc.acs : doc.lights;
-      const it = m.kind === 'furniture' ? list[m.index] : list.find((x) => x.id === m.id);
-      if (it) { it.pos = r2(m.to); n++; }
-    }
-    const LAMP = { floor: 'floor', pendant: 'pendant', table: 'table', spots: 'spots', ceilingFan: 'ceilingFan' };
-    for (const a of proposal.adds.filter((x) => x.take)) {
-      const pos = r2(a.pos);
-      if (['switch', 'outlet', 'speaker'].includes(a.cat) || LAMP[a.cat]) {
-        doc.lights.push({ id: uniqueId(`${proposal.room}.${a.cat}`), name: `New ${a.cat}`, room: proposal.room, type: LAMP[a.cat] || a.cat, pos, capabilities: [] });
-      } else if (a.cat === 'thermostat') {
-        doc.acs.push({ id: uniqueId(`${proposal.room}.thermostat`), name: 'Thermostat', type: 'thermostat', room: proposal.room, wall: 'north', pos, y: 1.5 });
-      } else if (FURNITURE_TYPES.includes(a.cat)) {
-        doc.furniture.push(stamp({ type: a.cat, pos, rot: 0 }));
-      } else continue;
-      n++;
-    }
-    for (const x of [...proposal.moves, ...proposal.adds]) x.take = false;
-    touch();
-    toast(`Applied ${n} change${n === 1 ? '' : 's'} — check the plan, then “Save & apply”`);
-  }
-
   async function save() {
     if (!valid) return;
     if (!isNative && !canCommand()) {
@@ -1962,7 +2002,7 @@ export async function bootEditor(root) {
   async function importPlan() {
     const load = (json) => {
       try {
-        normalize(structuredClone(json));
+        validatePlan(json);
       } catch (e) {
         toast(`Not a valid plan: ${e.message}`, true);
         return;
@@ -2212,7 +2252,7 @@ export async function bootEditor(root) {
       const [px, pz] = planPoint(ev);
       const inRoom = room && px >= room.rect[0] && px <= room.rect[0] + room.rect[2] && pz >= room.rect[1] && pz <= room.rect[1] + room.rect[3];
       const handle = kind === 'resize' || kind === 'oend';
-      if (handle || (kind && kind !== 'none' && isSel(kind, index)) || (inRoom && kind !== 'light' && kind !== 'ac')) {
+      if (handle || (kind && kind !== 'none' && isSel(kind, index)) || (inRoom && kind !== 'light' && kind !== 'ac' && kind !== 'camera')) {
         const what = handle || isSel(kind, index) ? [kind, index] : ['room', sel.index];
         // The view holds still while something is dragged past the plan's edge.
         if (!view) view = fitBox();
@@ -2295,7 +2335,7 @@ export async function bootEditor(root) {
       },
       headActions() {
         const nodes = [];
-        if (sel.kind === 'furniture' || (sel.kind === 'light' && doc.lights[sel.index]?.type === 'strip')) {
+        if (sel.kind === 'camera' || sel.kind === 'furniture' || (sel.kind === 'light' && doc.lights[sel.index]?.type === 'strip')) {
           nodes.push(h('button.p-icon', { 'aria-label': 'Turn 90°', onclick: () => { haptic('light'); rotate(90); } }, icon('rotateCw', 18, 2)));
         }
         if (sel.index != null) {

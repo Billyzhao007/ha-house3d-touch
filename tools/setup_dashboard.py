@@ -78,18 +78,23 @@ if DIST.exists():
     m = re.search(r'assets/index-([^".]+)\.js', DIST.read_text(encoding="utf-8"))
     version = m.group(1) if m else version
 
+# house3d: H3D_CHANNEL=beta sets up a second dashboard, "House 3D Beta" (/house-3d-beta), on
+# /local/house3d-beta: new builds are tried there while the main one stays as it is. Same plan storage.
+beta = os.environ.get("H3D_CHANNEL") == "beta"
+main_path, main_title, local_dir = ("house-3d-beta", "House 3D Beta", "house3d-beta") if beta else ("house-3d", "House 3D", "house3d")
+
 w = WS()
 have = {d["url_path"] for d in w.call({"type": "lovelace/dashboards/list"})["result"]}
 for path, title, icon, sidebar, admin in [
     ("house3d-data", "House 3D (plan storage)", "mdi:database", False, True),
     ("house3d-scans", "House 3D (scan jobs)", "mdi:camera", False, True),
-    ("house-3d", "House 3D", "mdi:home-floor-3", True, False),
+    (main_path, main_title, "mdi:flask-outline" if beta else "mdi:home-floor-3", True, False),
 ]:
     if path not in have:
         r = w.call({"type": "lovelace/dashboards/create", "url_path": path, "title": title, "icon": icon,
                     "show_in_sidebar": sidebar, "require_admin": admin, "mode": "storage"})
         print(f"created {path}:", r.get("success"), r.get("error") or "")
 cfg = {"views": [{"title": "House", "path": "house", "type": "panel",
-                  "cards": [{"type": "iframe", "url": f"/local/house3d/index.html?v={version}"}]}]}
-r = w.call({"type": "lovelace/config/save", "url_path": "house-3d", "config": cfg})
-print("House 3D dashboard:", "ok" if r.get("success") else r.get("error"), f"(build {version})")
+                  "cards": [{"type": "iframe", "url": f"/local/{local_dir}/index.html?v={version}"}]}]}
+r = w.call({"type": "lovelace/config/save", "url_path": main_path, "config": cfg})
+print(f"{main_title} dashboard:", "ok" if r.get("success") else r.get("error"), f"(build {version})")

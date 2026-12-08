@@ -300,22 +300,17 @@ async function callService(domain, service, data = {}, target = {}) {
 /* ---------- websocket commands ---------- */
 async function callWS(msg) {
   if (msg.type === 'lovelace/config') {
-    if (!store[msg.url_path]) throw { code: 'config_not_found', message: 'Not saved yet' };
+    if (!store[msg.url_path]) throw Object.assign(new Error('Not saved yet'), { code: 'config_not_found' });
     return store[msg.url_path];
   }
   if (msg.type === 'lovelace/config/save') { store[msg.url_path] = msg.config; saveStore(); return null; }
   if (msg.type === 'config/entity_registry/list') return [];
-  throw { code: 'unknown_command', message: `${msg.type} is not available in the demo` };
-}
-async function fetchWithAuth() {
-  const text = 'The live demo has no Home Assistant behind it, so photo scans are switched off. '
-    + 'Install House 3D in your own Home Assistant to scan rooms.';
-  return { ok: false, status: 501, text: async () => text, json: async () => ({ message: text }) };
+  throw Object.assign(new Error(`${msg.type} is not available in the demo`), { code: 'unknown_command' });
 }
 
 function publish() {
   el.hass = {
-    states, callService, callWS, fetchWithAuth,
+    states, callService, callWS,
     user: { id: 'demo', is_admin: true, name: 'Demo' },
     entities: registry,
     devices: {},

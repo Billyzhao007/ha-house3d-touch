@@ -1,5 +1,6 @@
 // Turns the rooms + openings of a plan into floors, walls and windows.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { box, mat, at, floorMesh } from './kit.js';
 import { SLAB } from '../config.js';
 
@@ -18,7 +19,8 @@ const key = (v) => Math.round(v * 1000);
 
 // Splits every room edge into wall segments, classifying each as exterior / interior
 // and attaching the opening (door, window, ...) that covers it, if any.
-function wallSegments(config) {
+// house3d: also used by the walk mode (three/walk.js) for collisions and sight lines.
+export function wallSegments(config) {
   const lines = new Map();
   const line = (axis, c) => {
     const k = `${axis}:${key(c)}`;
@@ -84,6 +86,81 @@ function wallSegments(config) {
   return segments;
 }
 
+// A joint belongs to exactly one footprint, even when adjacent walls sink independently.
+// Keep the collision centre-lines above intact; only the render solids get butt joints.
+function strip(axis, c, a, b, t) {
+  return axis === 'x' ? { x0: a, x1: b, z0: c - t / 2, z1: c + t / 2 }
+    : { x0: c - t / 2, x1: c + t / 2, z0: a, z1: b };
+}
+
+function intersection(p, q) {
+  const x0 = Math.max(p.x0, q.x0), x1 = Math.min(p.x1, q.x1);
+  const z0 = Math.max(p.z0, q.z0), z1 = Math.min(p.z1, q.z1);
+  return x1 - x0 > EPS && z1 - z0 > EPS ? { x0, x1, z0, z1 } : null;
+}
+
+// Subtract occupied rectangles without subdividing untouched ones.
+function remainder(rect, occupied) {
+  const parts = [rect];
+  for (const q of occupied) {
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i], cut = intersection(p, q);
+      if (!cut) continue;
+      parts.splice(i, 1);
+      if (cut.x0 - p.x0 > EPS) parts.push({ ...p, x1: cut.x0 });
+      if (p.x1 - cut.x1 > EPS) parts.push({ ...p, x0: cut.x1 });
+      if (cut.z0 - p.z0 > EPS) parts.push({ ...cut, z0: p.z0, z1: cut.z0 });
+      if (p.z1 - cut.z1 > EPS) parts.push({ ...cut, z0: cut.z1, z1: p.z1 });
+    }
+  }
+  return parts;
+}
+
+function wallLayout(rooms, openings) {
+  const segments = wallSegments({ roomParts: rooms, openings });
+  // Keep the exterior envelope continuous past the cut interior walls. Within an envelope
+  // a solid jamb wins over glazing; X wins an equal corner regardless of room order.
+  const rank = (s) => (s.opening && s.opening.type !== 'window' ? 4 : 0)
+    + (s.kind === 'interior' ? 2 : 0) + (s.opening?.type === 'window' ? 1 : 0);
+  const occupied = [];
+  const rects = new Map();
+  for (const s of segments.sort((a, b) => rank(a) - rank(b) || (a.axis === 'z') - (b.axis === 'z'))) {
+    const rect = strip(s.axis, s.c, s.a - s.extA, s.b + s.extB, s.kind === 'exterior' ? EXT_T : INT_T);
+    s.tiles = remainder(rect, occupied);
+    occupied.push(rect);
+    rects.set(s, rect);
+  }
+  // house3d: an L corner between two solid outer walls is its own piece, not part of either wall
+  // (the x wall used to own the whole block, so a standing z wall lost its corner whenever only
+  // the x side sank): it stands while either adjacent side stands. Corners with a window or door
+  // on either side keep the old ownership (their rails and glazing are fitted to the tiles).
+  const corners = [];
+  const claimed = []; // earlier corner blocks: junctions of 3+ walls must not overlap themselves
+  for (let i = 0; i < segments.length; i++) {
+    for (let j = i + 1; j < segments.length; j++) {
+      const p = segments[i], q = segments[j];
+      if (p.axis === q.axis || p.kind !== 'exterior' || q.kind !== 'exterior' || p.opening || q.opening) continue;
+      const cut = intersection(rects.get(p), rects.get(q));
+      if (!cut) continue;
+      for (const rect of remainder(cut, claimed)) {
+        corners.push({ rect, x: p.axis === 'x' ? p : q, z: p.axis === 'x' ? q : p });
+        claimed.push(rect);
+        p.tiles = p.tiles.flatMap((t) => remainder(t, [rect]));
+        q.tiles = q.tiles.flatMap((t) => remainder(t, [rect]));
+      }
+    }
+  }
+  return { segments, corners };
+}
+
+function slabFootprint(r) {
+  return { x0: r.x - EXT_T / 2, x1: r.x + r.w + EXT_T / 2, z0: r.z - EXT_T / 2, z1: r.z + r.d + EXT_T / 2 };
+}
+
+function prism({ x0, x1, z0, z1 }, y0, y1) {
+  return new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+}
+
 // house3d: the outline of a union of rectangles {x, z, w, d}: edge pieces not shared with another
 // rectangle of the union, as [x1, z1, x2, z2].
 function outlineOf(rects) {
@@ -128,16 +205,24 @@ export function buildHouse(config, level = config.levels[0]) {
     group.add(plinth);
   } else {
     const slab = mat('#1d2232', { rough: 0.9 });
-    for (const r of rooms) {
-      const s = box(r.w + EXT_T, SLAB - 0.01, r.d + EXT_T, slab, { r: 0 });
-      at(s, r.x + r.w / 2, -SLAB, r.z + r.d / 2);
-      s.receiveShadow = true;
-      group.add(s);
+    const layers = new Map();
+    for (const r of rooms.filter((p) => p.floor !== 'none')) {
+      const y = r.floorY || 0;
+      if (!layers.has(y)) layers.set(y, []);
+      const occupied = layers.get(y), rect = slabFootprint(r);
+      for (const tile of remainder(rect, occupied)) {
+        const s = new THREE.Mesh(prism(tile, y - SLAB, y - 0.01), slab);
+        s.receiveShadow = true;
+        group.add(s);
+      }
+      occupied.push(rect);
     }
   }
 
   for (const room of rooms) {
+    if (room.floor === 'none') continue; // house3d: a stairwell or void shows the floor below
     const floor = floorMesh(room, room.floor);
+    floor.position.y = room.floorY || 0; // house3d: a half-level room (a WC on the stair landing)
     floor.userData = { kind: 'room', id: room.id };
     floors.push(floor);
     group.add(floor);
@@ -176,17 +261,37 @@ export function buildHouse(config, level = config.levels[0]) {
     emissive: '#3d5fae', emissiveIntensity: 0.5,
   });
   const frame = mat('#2c3142', { rough: 0.6 });
+  // house3d: a sunken room ("floorY" < 0) is lined with walls from its floor up to the level's floor.
+  for (const id of new Set(rooms.filter((r) => r.floorY < 0).map((r) => r.id))) {
+    const parts = rooms.filter((r) => r.id === id);
+    const y0 = Math.min(...parts.map((r) => r.floorY));
+    const occupied = [];
+    for (const [x1, z1, x2, z2] of outlineOf(parts)) {
+      const rect = z1 === z2 ? strip('x', z1, x1, x2, INT_T) : strip('z', x1, z1, z2, INT_T);
+      for (const tile of remainder(rect, occupied)) {
+        const side = new THREE.Mesh(prism(tile, y0, 0), wallBody);
+        side.castShadow = side.receiveShadow = true;
+        group.add(side);
+      }
+      occupied.push(rect);
+    }
+  }
 
   // A wall piece running from a..b along its axis, between heights y0..y1.
   const piece = (s, a, b, y0, y1, t, materials = wallMats, parent = group) => {
-    const len = b - a;
-    const geo = s.axis === 'x' ? new THREE.BoxGeometry(len, y1 - y0, t) : new THREE.BoxGeometry(t, y1 - y0, len);
-    const m = new THREE.Mesh(geo, materials);
-    const mid = (a + b) / 2;
-    m.position.set(s.axis === 'x' ? mid : s.c, (y0 + y1) / 2, s.axis === 'x' ? s.c : mid);
-    m.castShadow = m.receiveShadow = true;
-    parent.add(m);
-    return m;
+    if (b - a <= EPS || y1 - y0 <= EPS) return;
+    const rect = strip(s.axis, s.c, a, b, t);
+    const add = (tile) => {
+      const m = new THREE.Mesh(prism(tile, y0, y1), materials);
+      m.castShadow = materials !== glass;
+      m.receiveShadow = materials !== blocker;
+      parent.add(m);
+    };
+    if (materials === blocker) add(rect); // shadow-only, intentionally wider than the visible wall
+    else for (const tile of s.tiles) {
+      const clipped = intersection(rect, tile);
+      if (clipped) add(clipped);
+    }
   };
 
   // The four sides of the floor, each with its outer walls standing and cut away.
@@ -201,7 +306,8 @@ export function buildHouse(config, level = config.levels[0]) {
     return sides.get(k);
   };
 
-  for (const s of wallSegments({ roomParts: rooms, openings })) {
+  const { segments: laidWalls, corners } = wallLayout(rooms, openings);
+  for (const s of laidWalls) {
     const exterior = s.kind === 'exterior';
     const t = exterior ? EXT_T : INT_T;
     const a = s.a - s.extA;
@@ -212,10 +318,7 @@ export function buildHouse(config, level = config.levels[0]) {
     // house3d: for the sun, every outer wall stands full height (even when sunk for the camera)
     // and is solid except at windows (and open gaps): closed doors block it too.
     if (exterior && type !== 'open') {
-      const sunPiece = (y0, y1) => {
-        const m = piece(s, a, b, y0, y1, t + 0.02, blocker, group);
-        m.receiveShadow = false;
-      };
+      const sunPiece = (y0, y1) => piece(s, a, b, y0, y1, t + 0.02, blocker);
       if (type === 'window') {
         sunPiece(0, s.opening.sill);
         sunPiece(Math.min(s.opening.head, H), H + 0.05);
@@ -225,7 +328,8 @@ export function buildHouse(config, level = config.levels[0]) {
     if (exterior) {
       // Outward normal of an exterior wall points away from its room.
       const side = sideOf(s.axis === 'z' ? -s.inside : 0, s.axis === 'x' ? -s.inside : 0);
-      if (type !== 'door') piece(s, a, b, 0, CURB, t, wallMats, side.curb);
+      // house3d: an open edge with "curb": false has no curb either (a floor edge facing a landing)
+      if (type !== 'door' && s.opening?.curb !== false) piece(s, a, b, 0, CURB, t, wallMats, side.curb);
       parent = side.tall;
     }
     if (type === 'door' || type === 'open') continue;
@@ -233,26 +337,45 @@ export function buildHouse(config, level = config.levels[0]) {
     const height = exterior ? H : Hi;
     if (type === 'window' && exterior) {
       const { sill, head } = s.opening;
-      piece(s, a, b, 0, sill, t, wallMats, parent);
-      piece(s, a, b, Math.min(head, H), H, t, wallMats, parent);
-      const pane = piece(s, a, b, sill, head, 0.03, glass, parent);
-      pane.castShadow = false;
-      const fw = 0.05;
-      const bars = [[a, a + fw, sill, head], [b - fw, b, sill, head], [a, b, sill, sill + fw], [a, b, head - fw, head]];
-      if (b - a > 1.2) bars.push([(a + b) / 2 - fw / 2, (a + b) / 2 + fw / 2, sill, head]);
-      for (const [fa, fb, y0, y1] of bars) piece(s, fa, fb, y0, y1, 0.07, frame, parent);
+      piece(s, a, b, 0, Math.min(sill, H), t, wallMats, parent);
+      piece(s, a, b, head, H, t, wallMats, parent);
+      if (!s.tiles.length || sill >= H) continue;
+      // Butt the rails to the jambs and glaze each clear bay, not the whole framed rectangle.
+      const lo = Math.min(...s.tiles.map((p) => s.axis === 'x' ? p.x0 : p.z0));
+      const hi = Math.max(...s.tiles.map((p) => s.axis === 'x' ? p.x1 : p.z1));
+      const top = Math.min(head, H), fw = Math.min(0.05, (hi - lo) / 2, (top - sill) / 2);
+      piece(s, lo, lo + fw, sill, top, 0.07, frame, parent);
+      piece(s, hi - fw, hi, sill, top, 0.07, frame, parent);
+      piece(s, lo + fw, hi - fw, sill, sill + fw, 0.07, frame, parent);
+      piece(s, lo + fw, hi - fw, top - fw, top, 0.07, frame, parent);
+      const fill = (a0, a1, thickness, material) => piece(s, a0, a1, sill + fw, top - fw, thickness, material, parent);
+      if (b - a > 1.2 && hi - lo > 3 * fw) {
+        const mid = (lo + hi) / 2;
+        fill(lo + fw, mid - fw / 2, 0.03, glass);
+        fill(mid - fw / 2, mid + fw / 2, 0.07, frame);
+        fill(mid + fw / 2, hi - fw, 0.03, glass);
+      } else fill(lo + fw, hi - fw, 0.03, glass);
       continue;
     }
-    if (type === 'window') continue; // a window in an interior wall is just a gap
+    if (type === 'window') {
+      // house3d: a window in an interior wall is a hole without glass: wall under its sill
+      // (and over its head) up to the cut height
+      const { sill, head } = s.opening;
+      if (sill > 0) piece(s, a, b, 0, Math.min(sill, height), t, wallMats, parent);
+      if (head < height) piece(s, a, b, head, height, t, wallMats, parent);
+      if (sill > Hi) piece(s, a, b, Hi, Math.min(sill, H), 0.04, blocker);
+      if (Hi < H && head < H) piece(s, a, b, Math.max(Hi, head), H, 0.04, blocker);
+      continue;
+    }
 
     piece(s, a, b, 0, height, t, wallMats, parent);
     // Interior walls are drawn cut low, but lamps should still be contained by the
     // real, full-height wall: an invisible shadow caster fills in the missing part.
-    if (!exterior && Hi < H) piece(s, a, b, Hi, H, 0.04, blocker).receiveShadow = false;
+    if (!exterior && Hi < H) piece(s, a, b, Hi, H, 0.04, blocker);
   }
 
   // house3d: a roof for the sun (it would otherwise shine straight down into every room)
-  for (const r of rooms) {
+  for (const r of rooms.filter((p) => !p.outdoor)) {
     const roof = new THREE.Mesh(new THREE.BoxGeometry(r.w + EXT_T, 0.06, r.d + EXT_T), blocker);
     roof.position.set(r.x + r.w / 2, H + 0.03, r.z + r.d / 2);
     roof.castShadow = true;
@@ -260,6 +383,38 @@ export function buildHouse(config, level = config.levels[0]) {
   }
 
   const low = CURB / H;
+  // house3d: the outer L corners (wallLayout): each stands while either adjacent side stands,
+  // and sinks to the curb only when both do. Corners between the same two sides always share a
+  // pose, so they share one tall and one curb group: direct child groups of `group` are scopes
+  // for batchStatic (world.js), which then merges each group's corners into one mesh it can still
+  // sink and toggle (a bare mesh would be baked into the root batch, standing for good).
+  const cornerSets = new Map();
+  for (const c of corners) {
+    const sx = sideOf(0, -c.x.inside), sz = sideOf(-c.z.inside, 0);
+    const k = `${sx.nz},${sz.nx}`;
+    if (!cornerSets.has(k)) {
+      const set = { sx, sz, tall: new THREE.Group(), curb: new THREE.Group() };
+      set.curb.visible = false; // sides start standing (up 1)
+      group.add(set.tall, set.curb);
+      cornerSets.set(k, set);
+    }
+    const set = cornerSets.get(k);
+    const tall = new THREE.Mesh(prism(c.rect, 0, H), wallMats);
+    tall.castShadow = tall.receiveShadow = true;
+    const curb = new THREE.Mesh(prism(c.rect, 0, CURB), wallMats);
+    curb.castShadow = curb.receiveShadow = true;
+    set.tall.add(tall);
+    set.curb.add(curb);
+  }
+  const poseCorners = () => {
+    for (const c of cornerSets.values()) {
+      const up = Math.max(c.sx.up, c.sz.up);
+      c.curb.visible = up === 0;
+      c.tall.visible = up > 0;
+      c.tall.scale.y = low + (1 - low) * up * up * (3 - 2 * up);
+    }
+  };
+  let standing = false; // house3d: walk mode: every outer wall stands, whatever the camera does
   const pose = (side) => {
     const sunk = side.up === 0;
     side.curb.visible = sunk;
@@ -271,10 +426,17 @@ export function buildHouse(config, level = config.levels[0]) {
     group,
     floors,
     glass, // house3d: brightened by daylight (world.js)
+    // house3d: the group of the outer walls facing (nx, nz): things hung on them (curtains) sink with them
+    sideGroup: (nx, nz) => sides.get(`${nx},${nz}`)?.tall || null,
+    // house3d: walk mode: the outer walls rise and stay up (false: they follow view() again).
+    stand(on) {
+      standing = on;
+      if (on) for (const side of sides.values()) side.near = false;
+    },
     // The camera looks from (dx, dz), a horizontal unit vector. The first call sets the walls at once.
     view(dx, dz) {
       for (const side of sides.values()) {
-        const facing = side.nx * dx + side.nz * dz;
+        const facing = standing ? -1 : side.nx * dx + side.nz * dz;
         if (side.near === null) {
           side.near = facing > NEAR;
           side.up = side.near ? 0 : 1;
@@ -283,6 +445,7 @@ export function buildHouse(config, level = config.levels[0]) {
           side.near = facing > NEAR + (side.near ? -NEAR_BAND : NEAR_BAND);
         }
       }
+      poseCorners();
     },
     // Returns 'moving' while a wall is sinking or rising, 'stopped' on the frame the last one
     // comes to rest (the shadows are out of date then), and null otherwise.
@@ -298,7 +461,97 @@ export function buildHouse(config, level = config.levels[0]) {
         if (side.up === goal) stopped = true;
         else moving = true;
       }
+      poseCorners();
       return moving ? 'moving' : stopped ? 'stopped' : null;
     },
   };
+}
+
+// house3d: what the walk mode adds to a floor (three/walk.js): the interior walls from the cut
+// height up to the ceiling, a header over every door, and a ceiling over each room. A room part
+// under a floored room of the level above gets its ceiling at this level's wall height; under a
+// void of the level above none (that level's own shell closes it); under nothing at all (a
+// double-height space such as a living room's void) at the top of the level above. Merged into two
+// meshes; hidden until the walk mode shows it.
+export function buildShell(config, level) {
+  const H = level.wallHeight;
+  const Hi = Math.min(config.interiorWallHeight, H);
+  const rooms = config.roomParts.filter((r) => r.level === level.id);
+  const openings = config.openings.filter((o) => o.level === level.id);
+  const idx = config.levels.findIndex((l) => l.id === level.id);
+  const below = config.levels[idx - 1] || null;
+  // The slab band under this floor's walls (the floor below's top to this floor's): the floor
+  // slabs of floored rooms fill it; along a void (a stairwell shaft) nothing does, and the climb
+  // up the stairs passes the eye right through it — wall it from inside the shell.
+  const gap = below ? Math.max(0, level.elevation - (below.elevation + below.wallHeight)) : 0;
+  const slabs = rooms.filter((r) => r.floor !== 'none').map(slabFootprint);
+  const walls = [];
+  const { segments: laidWalls, corners } = wallLayout(rooms, openings);
+  // The outer corners' slab band too (the corner blocks themselves are full height already).
+  if (gap > EPS) for (const c of corners) {
+    for (const uncovered of remainder(c.rect, slabs)) walls.push(prism(uncovered, -gap, 0));
+  }
+  for (const s of laidWalls) {
+    const exterior = s.kind === 'exterior';
+    const type = s.opening?.type;
+    const add = (y0, y1) => {
+      if (y1 - y0 > EPS) for (const tile of s.tiles) walls.push(prism(tile, y0, y1));
+    };
+    if (type === 'open') continue;
+    if (type === 'door') { add(s.opening.head, H); continue; }
+    // Use the slab edges themselves, not samples of the room centre-line. Otherwise a
+    // fraction of the shell band can sit precisely on the slab's exposed side or underside.
+    if (gap > EPS) for (const tile of s.tiles) {
+      for (const uncovered of remainder(tile, slabs)) walls.push(prism(uncovered, -gap, 0));
+    }
+    if (exterior) continue; // already full height
+    if (type === 'window') {
+      const { sill, head } = s.opening;
+      if (sill > Hi) add(Hi, Math.min(sill, H));
+      add(Math.max(Hi, head), H);
+      continue;
+    }
+    add(Hi, H);
+  }
+
+  const next = config.levels[idx + 1] || null;
+  const upper = next ? config.roomParts.filter((r) => r.level === next.id) : [];
+  const high = next ? next.elevation - level.elevation + next.wallHeight : H;
+  const ceilings = [];
+  for (const r of rooms) {
+    if (r.outdoor) continue;
+    const cuts = (lo, hi, key) => [...new Set([lo, hi, ...upper.flatMap((u) => [u[key], u[key] + (key === 'x' ? u.w : u.d)])
+      .filter((v) => v > lo + 1e-3 && v < hi - 1e-3)])].sort((p, q) => p - q);
+    const xs = cuts(r.x, r.x + r.w, 'x');
+    const zs = cuts(r.z, r.z + r.d, 'z');
+    for (let i = 0; i < xs.length - 1; i++) {
+      for (let j = 0; j < zs.length - 1; j++) {
+        const cx = (xs[i] + xs[i + 1]) / 2;
+        const cz = (zs[j] + zs[j + 1]) / 2;
+        const above = upper.find((u) => cx > u.x && cx < u.x + u.w && cz > u.z && cz < u.z + u.d);
+        if (above && above.floor === 'none') continue;
+        const y = !next || above ? H - 0.004 : high - 0.004;
+        const g = new THREE.PlaneGeometry(xs[i + 1] - xs[i], zs[j + 1] - zs[j]);
+        g.rotateX(Math.PI / 2); // facing down
+        g.translate(cx, y, cz);
+        ceilings.push(g);
+      }
+    }
+  }
+
+  const group = new THREE.Group();
+  group.visible = false;
+  if (walls.length) {
+    const m = new THREE.Mesh(mergeGeometries(walls), mat('#e7e3db', { rough: 0.95 }));
+    m.receiveShadow = true;
+    group.add(m);
+  }
+  if (ceilings.length) {
+    // the sky light comes from above, so a ceiling would read black: a faint glow of its own
+    const m = new THREE.Mesh(mergeGeometries(ceilings), mat('#efede8', { rough: 1, emissive: '#9aa1b5', emissiveIntensity: 0.14 }));
+    m.receiveShadow = true;
+    group.add(m);
+  }
+  for (const g of [...walls, ...ceilings]) g.dispose();
+  return group;
 }

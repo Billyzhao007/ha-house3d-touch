@@ -63,6 +63,10 @@ export function createPresence(config, levelGroup) {
     if (Number.isFinite(s.distance) && s.distance > 0) {
       x = cfg.pos[0] + Math.sin(a) * s.distance;
       z = cfg.pos[1] + Math.cos(a) * s.distance;
+    } else if (Array.isArray(cfg.spot)) {
+      // house3d: a sensor without distance stands its figure where it watches ("spot": [x, z]),
+      // so two sensors in one room (a shower and a toilet) do not share the room's centre
+      [x, z] = cfg.spot;
     } else {
       const r = parts[0];
       x = r ? r.x + r.w / 2 : cfg.pos[0];
@@ -77,7 +81,7 @@ export function createPresence(config, levelGroup) {
       if (!best || d < best.d) best = { d, cx, cz };
     }
     if (best) { x = best.cx; z = best.cz; }
-    fig.target.set(x, 0, z);
+    fig.target.set(x, parts[0]?.floorY || 0, z); // house3d: a sunken room's floor
     fig.yaw = Math.atan2(cfg.pos[0] - x, cfg.pos[1] - z); // faces the sensor
     return true;
   }

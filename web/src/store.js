@@ -1,4 +1,4 @@
-import { post, call, canCommand } from './bridge.js';
+import { post, call, canCommand, isLive, isOffline } from './bridge.js';
 import { hasFixedColour, ledState } from './config.js';
 
 const STORAGE_KEY = 'house-control:state:v1';
@@ -92,7 +92,20 @@ export function createStore(config) {
   // the hold ends, onSettled asks for the device's real state again: a command a cloud device
   // silently dropped then shows as not done instead of looking done forever.
   const HOLD = { light: 2500, ac: 6000 };
-  const intent = new Map(); // id -> { want: { key: value }, timer }
+  // house3d: a curtain motor travels for 10-30 s and reports positions on the way. Its target is
+  // held until Home Assistant says it has stopped moving (after it was seen moving), or for
+  // COVER_START if it never reports moving, and never longer than COVER_MAX.
+  const COVER_START = 6000;
+  const COVER_MAX = 120000;
+  const intent = new Map(); // id -> { want: { key: value }, timer, cover, moved }; fixtures on one cover entity share one
+  const isCoverCfg = (cfg) => cfg?.type === 'curtain' || cfg?.type === 'skylight';
+  // house3d: the other fixtures on the same cover entity (the two halves of one curtain…)
+  const coverSiblings = new Map();
+  for (const l of config.lights) {
+    if (!isCoverCfg(l) || !l.link?.id) continue;
+    const ids = config.lights.filter((o) => o !== l && isCoverCfg(o) && o.link?.id === l.link.id).map((o) => o.id);
+    if (ids.length) coverSiblings.set(l.id, ids);
+  }
   // Devices report back slightly different numbers than were sent (4200 K -> 4201 K, a colour after
   // HSV rounding): close enough counts as confirmed, so the control does not jump when the hold ends.
   const rgbOfHex = (x) => (typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x) ? [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16)) : null);
@@ -103,27 +116,96 @@ export function createStore(config) {
     return Boolean(ra && rb && ra.every((v, i) => Math.abs(v - rb[i]) <= 8));
   };
   function hold(id, keys) {
-    const g = intent.get(id) || { want: {}, timer: 0 };
+    const g = intent.get(id) || { want: {}, timer: 0, cover: isCoverCfg(lightCfg.get(id)), moved: false };
     Object.assign(g.want, keys);
+    g.moved = false; // a new command: wait for the motor to start again
     clearTimeout(g.timer); g.timer = 0; // held for as long as a command is in flight
     intent.set(id, g);
+    for (const s of g.cover ? coverSiblings.get(id) || [] : []) intent.set(s, g);
+  }
+  function settle(g) {
+    clearTimeout(g.timer);
+    let first = true; // the fixtures of one cover share g: one check, one message
+    for (const [k, x] of [...intent]) {
+      if (x !== g) continue;
+      intent.delete(k);
+      // house3d: asked for and never reported: check the device's real state at the next report
+      // (onSettled asks for it) instead of letting the control look done. A curtain that moved and
+      // stopped somewhere else was stopped on purpose.
+      const checked = g.cover ? COVER_CHECKED : CHECKED;
+      if (first && Object.keys(g.want).some((key) => checked.has(key)) && isLive(k) && !(g.cover && g.moved)) expect(k, { ...g.want });
+      first = false;
+      store.onSettled?.(k);
+      statusChanged(k);
+    }
+  }
+  function arm(g, ms) {
+    clearTimeout(g.timer);
+    g.timer = setTimeout(() => settle(g), ms);
   }
   function release(kind, id) {
     const g = intent.get(id);
     if (!g) return;
+    if (!g.cover) { arm(g, HOLD[kind]); return; }
     clearTimeout(g.timer);
-    g.timer = setTimeout(() => { if (intent.get(id) === g) intent.delete(id); store.onSettled?.(id); }, HOLD[kind]);
+    g.timer = setTimeout(() => (g.moved ? arm(g, COVER_MAX) : settle(g)), COVER_START);
   }
   /** A remote patch minus the keys a local change still owns. */
   function screen(id, patch) {
+    check(id, patch);
     const g = intent.get(id);
     if (!g) return patch;
+    if (g.cover && 'moving' in patch) {
+      if (patch.moving) g.moved = true;
+      else if (g.moved && g.timer) { settle(g); return patch; } // stopped where it stopped (no command in flight)
+    }
     const out = {};
+    const had = Object.keys(g.want).length;
     for (const [k, v] of Object.entries(patch)) {
       if (!(k in g.want)) out[k] = v;
-      else if (same(v, g.want[k], k)) { delete g.want[k]; out[k] = v; } // confirmed by the device
+      else if (same(v, g.want[k], k) && !(g.cover && patch.moving)) { delete g.want[k]; out[k] = v; } // confirmed by the device
     }
+    if (had && !Object.keys(g.want).length) statusChanged(id);
     return out;
+  }
+
+  // house3d: what each live device is doing with this view's commands, for the controls to show:
+  // 'pending' (sent, not yet reported back), 'failed' (refused, or never done: shown for a few
+  // seconds after the control fell back to the device's real state), 'offline' (unavailable).
+  const statusFns = new Set();
+  const failed = new Map();  // id -> timer that clears the failure
+  const verify = new Map();  // id -> { want, timer, off }: a settled command waiting for the device's real state
+  const FAILED_SHOW = 6000;
+  // a slow device (a Zigbee group, a cloud lamp) may report a few seconds late: still 'pending'
+  // until then, 'failed' only if it has not got there by the end
+  const VERIFY_WAIT = 6000;
+  function statusChanged(id) { if (isLive(id)) for (const fn of statusFns) fn(id); }
+  function fail(id, kind, message = '') {
+    clearTimeout(failed.get(id));
+    failed.set(id, setTimeout(() => { failed.delete(id); statusChanged(id); }, FAILED_SHOW));
+    statusChanged(id);
+    store.onDeviceError?.(id, message, kind);
+  }
+  function expect(id, want) {
+    clearTimeout(verify.get(id)?.timer);
+    const v = { want, off: false };
+    v.timer = setTimeout(() => { verify.delete(id); fail(id, v.off ? 'mismatch' : 'timeout'); }, VERIFY_WAIT);
+    verify.set(id, v);
+  }
+  // A report after a settled command: has the device got where it was asked to go? Only what a
+  // person notices is checked (power, an AC's mode and target, a curtain's position): colours and
+  // white levels come back converted and rounded, and a lamp a little off is not a failure.
+  const CHECKED = new Set(['on', 'mode', 'target']);
+  const COVER_CHECKED = new Set(['on', 'brightness', 'pos']);
+  function check(id, patch) {
+    const v = verify.get(id);
+    if (!v) return;
+    const keys = isCoverCfg(lightCfg.get(id)) ? COVER_CHECKED : CHECKED;
+    const off = Object.entries(v.want).some(([k, want]) => keys.has(k) && k in patch && !same(patch[k], want, k));
+    if (off) { v.off = true; return; } // not there (yet): the timer decides
+    clearTimeout(v.timer);
+    verify.delete(id);
+    statusChanged(id);
   }
 
   function transmit(kind, id, patch) {
@@ -143,6 +225,10 @@ export function createStore(config) {
     }
     const entry = { pending: null, before: null };
     outbox.set(id, entry);
+    // a new command: an earlier failure or check no longer applies
+    if (failed.has(id)) { clearTimeout(failed.get(id)); failed.delete(id); }
+    if (verify.has(id)) { clearTimeout(verify.get(id).timer); verify.delete(id); }
+    statusChanged(id);
     run(kind, id, patch, before, entry);
   }
 
@@ -151,7 +237,7 @@ export function createStore(config) {
     transmit(kind, id, patch)
       .catch((error) => rollback(kind, id, patch, before, entry, error))
       .then(() => setTimeout(() => {
-        if (!entry.pending) { outbox.delete(id); release(kind, id); return; }
+        if (!entry.pending) { outbox.delete(id); release(kind, id); statusChanged(id); return; }
         const [next, prior] = [entry.pending, entry.before];
         entry.pending = entry.before = null;
         run(kind, id, next, prior, entry);
@@ -160,24 +246,39 @@ export function createStore(config) {
 
   function rollback(kind, id, patch, before, entry, error) {
     const current = kind === 'light' ? state.lights[id] : state.acs[id];
+    // house3d: what was refused is no longer asked for: the hold must not screen out reports of
+    // it, nor the check after the hold wait for it (that reported the refusal a second time,
+    // as "no response", 9 s later)
+    const g = intent.get(id);
     let any = false;
     for (const key of error.detail?.failed || Object.keys(patch)) {
       if (!(key in patch)) continue;
       // Changed again in the meantime: that follow-up now falls back to the last good value.
       if (entry.pending && key in entry.pending) { entry.before[key] = before[key]; continue; }
+      if (g) delete g.want[key];
       if (current[key] !== patch[key]) continue; // a real device reported something newer
       current[key] = before[key];
       any = true;
     }
     if (any) emit({ type: kind, id, reverted: true });
-    store.onDeviceError?.(id, error.message);
+    fail(id, 'refused', error?.message || String(error));
   }
 
   function sanitizeLight(id, patch) {
-    const caps = lightCfg.get(id).capabilities;
+    const cfg = lightCfg.get(id);
+    const caps = cfg.capabilities;
+    // house3d: a curtain's brightness is its position and may go right down; "pos" is where a
+    // day-night shade really is when "on" only says whether it is open past its private position
+    const cover = cfg.type === 'curtain' || cfg.type === 'skylight';
     const out = {};
     if ('on' in patch) out.on = Boolean(patch.on);
-    if ('brightness' in patch && caps.includes('brightness')) out.brightness = clamp(patch.brightness, 0.05, 1);
+    if ('brightness' in patch && caps.includes('brightness')) out.brightness = clamp(patch.brightness, cover ? 0.01 : 0.05, 1);
+    if ('pos' in patch && cover) out.pos = clamp(patch.pos, 0, 1);
+    // house3d: a day-night shade switched from a tile or the sheet (no "pos"): where it goes is
+    // its position too (closed = its private position), so the model and the mini follow
+    else if (cfg.kind === 'dayNight' && ('on' in out || 'brightness' in out)) {
+      out.pos = out.on === false ? cfg.closedAt ?? 0.05 : 'brightness' in out ? out.brightness : 1;
+    }
     if ('temp' in patch && caps.includes('temp')) { out.temp = clamp(patch.temp, 2200, 6500); out.color = null; }
     if ('color' in patch && caps.includes('color')) out.color = patch.color;
     return out;
@@ -186,6 +287,7 @@ export function createStore(config) {
   function writeLight(id, patch, { remote = false } = {}) {
     const cur = state.lights[id];
     if (!cur) return false;
+    if (!remote && isOffline(id)) return false; // house3d: nothing can reach it; never pretend it was switched
     const clean = sanitizeLight(id, patch);
     // Only what actually changed is worth sending to the device.
     const diff = Object.fromEntries(Object.entries(clean).filter(([k, v]) => cur[k] !== v));
@@ -199,10 +301,25 @@ export function createStore(config) {
     return true;
   }
 
+  // house3d: the other fixtures of one cover entity show what was just asked of it too (they are
+  // one motor); their state is not sent again. Returns the ids changed.
+  function mirrorCover(id) {
+    const changed = [];
+    for (const s of coverSiblings.get(id) || []) {
+      const cur = state.lights[s];
+      const src = state.lights[id];
+      if (!cur || ['on', 'brightness', 'pos'].every((k) => cur[k] === src[k])) continue;
+      for (const k of ['on', 'brightness', 'pos']) if (k in src) cur[k] = src[k];
+      changed.push(s);
+    }
+    return changed;
+  }
+
   function writeAC(id, patch, { remote = false } = {}) {
     const cur = state.acs[id];
     const cfg = acCfg.get(id);
     if (!cur) return false;
+    if (!remote && isOffline(id)) return false;
     const clean = { ...patch };
     if ('target' in clean) clean.target = clamp(Math.round(clean.target), cfg.min, cfg.max);
     // Switched on here: running until the thermostat says otherwise at the next poll.
@@ -244,8 +361,21 @@ export function createStore(config) {
     lightCfg,
     acCfg,
     summary,
-    /** Set by the UI: called with (device id, message) when a real device refuses a change. */
+    /** Set by the UI: called with (device id, message, kind) when a real device refuses a change
+     *  (kind 'refused'), never reports it done ('timeout'), reports something else ('mismatch') or
+     *  is offline ('offline'). */
     onDeviceError: null,
+
+    /** house3d: 'pending' | 'failed' | 'offline' | null for a device (null for simulated ones). */
+    status(id) {
+      if (!isLive(id)) return null;
+      if (isOffline(id)) return 'offline';
+      if (failed.has(id)) return 'failed';
+      const g = intent.get(id);
+      return outbox.has(id) || verify.has(id) || (g && Object.keys(g.want).length) ? 'pending' : null;
+    },
+    /** house3d: fn(id) whenever a device's status() may have changed. Returns its remover. */
+    onStatus(fn) { statusFns.add(fn); return () => statusFns.delete(fn); },
     /** Who is changing things right now when it is not the person at this screen ("ChatGPT"…). */
     source: null,
 
@@ -263,7 +393,12 @@ export function createStore(config) {
         if (cfg.poweredBy && 'on' in patch) store.setLight(cfg.poweredBy, { on: patch.on });
         return;
       }
-      if (writeLight(id, patch)) { state.scene = null; emit({ type: 'light', id }); }
+      if (isOffline(id)) { fail(id, 'offline'); return; }
+      if (writeLight(id, patch)) {
+        state.scene = null;
+        emit({ type: 'light', id });
+        for (const s of mirrorCover(id)) emit({ type: 'light', id: s });
+      }
     },
     toggleLight(id) { store.setLight(id, { on: !state.lights[id].on }); },
 
@@ -273,7 +408,20 @@ export function createStore(config) {
       if (any) { state.scene = null; emit({ type: 'bulk' }); }
     },
 
+    /** house3d: several lights at once (a room's): patch, or patch(id) for each; one change event.
+     *  Offline ones are left out (the room card counts them). */
+    setLights(ids, patch) {
+      let any = false;
+      for (const id of ids) {
+        const p = typeof patch === 'function' ? patch(id) : patch;
+        if (p && !lightCfg.get(id)?.dumb) any = writeLight(id, p) || any;
+      }
+      for (const id of ids) mirrorCover(id);
+      if (any) { state.scene = null; emit({ type: 'bulk' }); }
+    },
+
     setAC(id, patch) {
+      if (isOffline(id)) { fail(id, 'offline'); return; }
       if (writeAC(id, patch)) emit({ type: 'ac', id });
     },
 

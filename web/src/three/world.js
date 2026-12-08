@@ -1,50 +1,64 @@
-// The 3D stage: renderer, camera rig, picking and the per-frame animation loop.
+// The 3D stage: renderer, scene content, camera rig, picking, input and the per-frame loop.
+// house3d: sky/sun/moon (daylight.js), the light budget (lightbudget.js), frame pacing (pacing.js)
+// and the warm-up (warmup.js) live in their own modules; this file wires them together.
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { buildHouse } from './house.js';
+import { buildHouse, buildShell } from './house.js';
 import { buildFurniture } from './furniture.js';
 import { LightUnit } from './lights.js';
 import { makeClimateUnit } from './ac.js';
 import { buildZones } from './zones.js';
 import { createPresence } from './presence.js';
 import { batchStatic } from './batch.js';
-import { LiteBloom } from './glow.js';
+import { PostPipeline } from './post.js';
+import { createRoomLight } from './roomlight.js';
+import { setGlowScreen } from './lights.js';
+import { createDaylight } from './daylight.js';
+import { createLightBudget } from './lightbudget.js';
+import { createFrameCap, createDynRes, STILL_AFTER, STILL_PX } from './pacing.js';
+import { createWarmUp } from './warmup.js';
+import { coverEnds, dragAxis } from './coverdrag.js';
 import { applyShaderPatches, shaderPatchesApplied, fastShaderState } from './shaderpatch.js';
-import { gfx } from '../prefs.js';
+import { createWalker } from './walk.js';
+import { createOrbit, ORBIT_PER_PX, TILT_PER_PX } from './orbit.js';
+import { createGestures } from './gestures.js';
+import { createPicker } from './picking.js';
+import { gfx, nightLook } from '../prefs.js';
 
 export const STAGE_BG = '#0a0e1a';
 
 const rad = THREE.MathUtils.degToRad;
 const clamp = THREE.MathUtils.clamp;
-const EL_MIN = 6;          // almost level with the floor
-const EL_MAX = 89;         // straight down, short of where "up" stops meaning anything
-const ZOOM_MIN = 0.3;      // closest
-const ZOOM_MAX = 1.2;
-const PAN_MARGIN = 1;      // metres the view's centre may go past the edge of the floor
-const PAN_TILT_MIN = 0.35; // keeps a two-finger drag sane when looking almost along the floor
+const NO_FX = { press() {}, confirm() {}, clear() {} };
 
-export function createWorld(canvas, config, store, { onHover, onPick, onHold = null, onAmbiguous = null, onLevel = () => {}, onView = () => {}, level: firstLevel, background = STAGE_BG }) {
+// house3d: onCover(id, position, 'move' | 'end' | 'cancel'): a curtain or skylight dragged in the model;
+// onRoomZoom(room id | null): a double tap on a room's floor (null: on the room in focus, or a
+// two-finger tap: back to the whole floor); onWalkAt({ x, z, room }): a long press on a floor;
+// onWalk(on): the walk mode began or ended; onWalkRoom({ id, name } | null): the room the walk
+// camera stands in; isConsumed(): the tap only closed something (the floating controls) and must
+// do nothing else; feedback: touch-down rings (ui/touchfx.js).
+export function createWorld(canvas, config, store, { onHover, onPick, onHold = null, onAmbiguous = null, onLevel = () => {}, onView = () => {}, level: firstLevel, background = STAGE_BG,
+  onCover = null, onRoomZoom = null, onWalkAt = null, onWalk = () => {}, onWalkRoom = () => {}, isConsumed = () => false, feedback = NO_FX }) {
   // house3d: graphics settings for this device (prefs.js: from its GPU, changeable in the Display
-  // panel). Antialias (MSAA on the canvas, cheap on tiled mobile GPUs) is fixed at creation.
+  // panel). The canvas itself never multisamples: the scene is drawn into the post pipeline's
+  // target (three/post.js), with MSAA there (G.msaa) or FXAA in its composite (G.fxaa).
   const G = gfx();
   // house3d: low power: cheaper light/shadow shaders (three/shaderpatch.js). Global to the page
   // and fixed once programs exist, so changing it needs a reload.
   // lightCull: same image, every preset. fastShaders: one-tap lamp shadows, low power only.
   applyShaderPatches({ lightCull: Boolean(G.lightCull), oneTapLampShadows: Boolean(G.fastShaders) });
   const shadersAtBoot = shaderPatchesApplied();
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: G.antialias, alpha: false, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, G.pixelRatio));
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  // house3d: Khronos PBR Neutral keeps a lamp's colour and the materials' own colours (ACES greyed
+  // the warm light and shifted hues). Exposure: daylight.js (1.05 at night, up to 1.25 by day).
+  renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false; // the model is static: shadow maps are rendered once
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(background);
+  const rec = {}; // house3d: tour recorder overrides ("?record"): pixelRatio (supersampling), moonAz (a fixed moon)
 
   const camera = new THREE.PerspectiveCamera(24, 1, 0.5, 120);
 
@@ -56,32 +70,37 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
   let level = levelById.get(firstLevel) || config.levels[0];
 
   const baseAz = config.camera.azimuth;
-  const baseEl = config.camera.elevation;
 
   /* ---------- content ---------- */
 
   const batches = []; // house3d: static merges (G.batch), freed on dispose
-  let sunLight = null; // house3d: the sun (set once it exists; assignShadows runs earlier)
   let shadowFrames = 3; // shadow maps are rendered again for this many frames
   let wallsMoved = false; // the lamps' shadow maps are out of date
-  const floors = new Map(); // level id -> { group, house }
+  let sceneCut = false; // house3d: the picture changes wholesale (another floor, walk mode): TAA starts afresh
+  const floors = new Map(); // level id -> { group, house, inside (its indoor furniture) }
   const zoneMeshes = new Map(); // house3d: "level|group id" -> zone mesh
-  let sunPlaced = null;
   const ZONE_IDLE = 0.15;
   for (const l of config.levels) {
     const group = new THREE.Group();
     group.position.y = l.elevation;
     const house = buildHouse(config, l);
-    const furniture = buildFurniture(config.furniture.filter((f) => f.level === l.id));
-    group.add(house.group, furniture);
+    // Wall-height furniture stops just below the cut cap so an inset cabinet top cannot fight it.
+    const wallH = Math.min(config.interiorWallHeight, l.wallHeight) - 0.005;
+    const items = config.furniture.filter((f) => f.level === l.id).map((f) => (f.height === 'wall' ? { ...f, height: wallH } : f));
+    // house3d: indoor and outdoor furniture apart: walking, a floor below shows only its outdoor part
+    const indoor = (f) => Array.isArray(f.pos) && config.roomParts.some((r) => r.level === l.id && !r.outdoor
+      && f.pos[0] > r.x && f.pos[0] < r.x + r.w && f.pos[1] > r.z && f.pos[1] < r.z + r.d);
+    const inside = buildFurniture(items.filter(indoor));
+    const outside = buildFurniture(items.filter((f) => !indoor(f)));
+    group.add(house.group, inside, outside);
     scene.add(group);
-    floors.set(l.id, { group, house });
+    floors.set(l.id, { group, house, inside });
     // house3d: low power (G.batch): what never changes after build is merged into a few meshes
     // (three/batch.js): ~920 draw calls a frame became ~200 on the Tab S3. Each wall side that
     // sinks for the camera stays its own scope; the floors stay (hidden) as picking targets.
     if (G.batch) {
       batches.push(batchStatic(house.group, { isScope: (o) => o.parent === house.group && o.isGroup }));
-      batches.push(batchStatic(furniture));
+      batches.push(batchStatic(inside), batchStatic(outside));
     }
   }
   // The invisible shadow blockers (sun roof, full-height walls) only matter while a shadow map is
@@ -89,77 +108,59 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
   const blockers = batches.flatMap((b) => b.made.filter((m) => m.userData.blocker));
   for (const m of blockers) m.visible = false;
 
+  // house3d: the walk mode (three/walk.js): `walking` holds the orbit view to return to.
+  let walking = null;
+  const shells = new Map(); // level id -> full-height walls and ceilings (house.js buildShell), made on first walk
+  const shellOf = (id) => {
+    if (!shells.has(id)) { const s = buildShell(config, levelById.get(id)); floors.get(id).group.add(s); shells.set(id, s); }
+    return shells.get(id);
+  };
+  const aboveOf = (l) => config.levels[config.levels.indexOf(l) + 1] || null;
+  const belowOf = (l) => config.levels[config.levels.indexOf(l) - 1] || null;
+  const hasVoid = (l) => config.roomParts.some((r) => r.level === l.id && r.floor === 'none');
+  const walker = createWalker({
+    config, camera,
+    floorGroup: (id) => floors.get(id).group,
+    level: () => level,
+    goLevel: (id, how) => world.setLevel(id, how),
+    onRoom: (r) => onWalkRoom(r),
+  });
+
   const lights = new Map();
+  const lampLights = new Map(); // house3d: level id -> its lamps' lights (the room light sums them)
   const presence = createPresence(config, (lid) => floors.get(lid)?.group); // people seen by presence sensors
   // A lamp's shadows only change when the walls do, and they are the costly ones: six faces a
   // lamp. They are drawn on request, the moon's whenever any shadow map is.
   const lampShadows = [];
-  const lampShadowLights = []; // house3d: the lights behind lampShadows (budgetLights reassigns them)
+  const lampShadowLights = []; // house3d: the lights behind lampShadows (the light budget reassigns them)
   for (const cfg of config.lights) {
     const unit = new LightUnit(cfg, levelById.get(cfg.level).wallHeight);
     lights.set(cfg.id, unit);
-    floors.get(cfg.level).group.add(unit.group);
+    // house3d: a curtain on an outer wall ("outer") hangs in that wall's group, so it sinks with
+    // the wall when the camera looks through it
+    const side = cfg.type === 'curtain' && cfg.outer
+      ? floors.get(cfg.level).house.sideGroup(-Math.round(Math.sin(THREE.MathUtils.degToRad(cfg.rot || 0))), -Math.round(Math.cos(THREE.MathUtils.degToRad(cfg.rot || 0))))
+      : null;
+    (side || floors.get(cfg.level).group).add(unit.group);
     for (const l of unit.lights) {
+      // house3d: for the light budget (lightbudget.js): whose light it is and which room it lights
+      Object.assign(l.userData, { kind: 'lamp', unit, room: cfg.room ?? cfg.id });
       if (l.userData.canShadow) { l.shadow.autoUpdate = false; lampShadows.push(l.shadow); lampShadowLights.push(l); }
+      if (!lampLights.has(cfg.level)) lampLights.set(cfg.level, []);
+      lampLights.get(cfg.level).push(l);
     }
   }
-
-  // Every shadow-casting lamp costs the shader a texture sampler, and WebGL caps how many
-  // one program may use (16 on Apple GPUs — and the moonlight takes one of them too). Past
-  // the cap the program no longer links, three.js logs `useProgram: program not valid` on
-  // every draw and the whole stage renders black. The bundled demo plans have 11 lamps, so
-  // this only shows up on a real floor plan. Give the most important lamps the shadow slots
-  // and let the rest light the room without casting.
-  const SHADOW_PRIORITY = { ceiling: 0, pendant: 1, floor: 2, spots: 3, table: 4, strip: 9 };
-  const canShadow = (unit) => unit.lights.some((l) => l.userData.canShadow);
-  // Low power: lamps light but cast no shadows (every point-light shadow is a cube map sampled for
-  // every pixel of every frame). Otherwise up to 8, one sampler slot left for the sun.
-  const shadowCapMax = Math.max(1, Math.min(8, renderer.capabilities.maxTextures - 7));
-  // house3d: G.lampShadowCap limits the slots further (low power: 2, each a cube map lookup per pixel).
-  const shadowCapNow = () => (G.lampShadows ? Math.max(0, Math.min(shadowCapMax, G.lampShadowCap ?? shadowCapMax)) : 0);
-  const isLit = (unit) => unit.lights.some((l) => l.intensity > 0);
-  // Only the floor on show lights its rooms, so the slots go to its lamps. With a light budget
-  // (low power) the few slots go to lamps that are on first; the count stays the same either way,
-  // so reassigning them never recompiles a shader (see budgetLights()).
-  // house3d: G.shadowMix false (low power): never mix a lamp's cube shadow (point light) with a 2D
-  // shadow (sun, spot lamp) in one shader. On the Tab S3 (Adreno 530, Chrome 103 WebView) that mix
-  // makes the driver reject every lit draw with GL_INVALID_OPERATION in some shader layouts (the
-  // stage goes black; every binding checked valid), while point-only and spot+sun always worked.
-  // So by day (the sun casting) only spot lamps cast; at night only lamps of one kind, the kind of
-  // the most important lit lamp. Returns the light type lamps may cast with, or null for any.
-  function lampShadowType(ranked) {
-    if (G.shadowMix !== false) return null;
-    if (sunLight?.castShadow) return 'SpotLight';
-    for (const u of ranked) { const l = u.lights.find((x) => x.userData.canShadow); if (l) return l.type; }
-    return null;
-  }
-  const canShadowAs = (unit, type) => unit.lights.some((l) => l.userData.canShadow && (!type || l.type === type));
-  function assignShadows() {
-    const ranked = [...lights.values()].filter((u) => u.cfg.level === level.id).sort((a, b) =>
-      (G.lightBudget ? isLit(b) - isLit(a) : 0) || (SHADOW_PRIORITY[a.cfg.type] ?? 9) - (SHADOW_PRIORITY[b.cfg.type] ?? 9));
-    const only = lampShadowType(ranked);
-    // One lamp per room first, so every room keeps some depth, then fill up to the cap.
-    const shadowOrder = [];
-    const seenRooms = new Set();
-    for (const unit of ranked) {
-      if (shadowOrder.length >= shadowCapNow()) break;
-      if (canShadowAs(unit, only) && !seenRooms.has(unit.cfg.room)) { shadowOrder.push(unit); seenRooms.add(unit.cfg.room); }
-    }
-    for (const unit of ranked) {
-      if (shadowOrder.length >= shadowCapNow()) break;
-      if (canShadowAs(unit, only) && !shadowOrder.includes(unit)) shadowOrder.push(unit);
-    }
-    for (const unit of lights.values()) {
-      const keep = shadowOrder.includes(unit);
-      for (const l of unit.lights) if (l.userData.canShadow) l.castShadow = keep && (!only || l.type === only);
-    }
-  }
+  // house3d: every lit room reads lit, slot or not (three/roomlight.js). Patches the standard
+  // material's shaders: made before anything is compiled.
+  const roomLight = createRoomLight(config);
 
   const acs = new Map();
   for (const cfg of config.acs) {
     const unit = makeClimateUnit(cfg);
     acs.set(cfg.id, unit);
     floors.get(cfg.level).group.add(unit.group);
+    // (unit: the light budget leaves a climb target's AC lights out until arrival, as its lamps)
+    unit.group.traverse((o) => { if (o.isLight) Object.assign(o.userData, { kind: 'ac', unit, room: cfg.room ?? cfg.id }); });
   }
   // house3d: low power: lamps, devices and ACs are batched inside themselves too (they were 164
   // of the ~200 draw calls left). lights.js/ac.js tag what moves (userData.anim: the hover-scaled
@@ -169,267 +170,67 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     const isScope = (o) => o.userData?.anim === true;
     for (const unit of [...lights.values(), ...acs.values()]) batches.push(batchStatic(unit.group, { isScope }));
   }
-  let hitTargets = [];
+  let levelUnits = []; // house3d: the lamps, devices and ACs of the floor on show (what picking looks at)
 
   // The floors above the one on show are lifted off; the ones under it stay, unlit, as its base.
-  function showLevel() {
-    for (const [id, { group }] of floors) group.visible = levelById.get(id).elevation <= level.elevation;
-    for (const unit of [...lights.values(), ...acs.values()]) unit.group.visible = unit.cfg.level === level.id;
-    hitTargets = [
-      ...[...lights.values()].filter((u) => u.group.visible).map((u) => u.hit),
-      ...[...acs.values()].filter((u) => u.group.visible).map((u) => u.hit),
-      ...floors.get(level.id).house.floors,
-    ];
-    assignShadows();
-    moon.target.position.set(center.x, level.elevation, center.z);
-    sunPlaced?.(); // house3d: the sun follows the floor on show (set once the sun exists)
-    shadowFrames = 3;
-  }
-
-  // The moon goes round with the camera, steep and from the viewer's side, so the faces we
-  // look at stay readable. Its shadows catch up when the camera comes to rest.
-  function placeMoon(az) {
-    const a = rad(baseAz);
-    const x = Math.sin(a) * 3.2 + 1.5;
-    const z = Math.cos(a) * 3.2 - 1.5;
-    const turn = rad(az - baseAz);
-    const c = Math.cos(turn);
-    const s = Math.sin(turn);
-    moon.position.set(center.x + x * c + z * s, level.elevation + 10, center.z + z * c - x * s);
-  }
-
-  // Night-time ambience: enough to read the model with every lamp off.
-  const sky = new THREE.HemisphereLight(0x8ea6ff, 0x0b0e17, 0.42);
-  scene.add(sky);
-  const moon = new THREE.DirectionalLight(0xa9c0ff, 0.6);
-  // house3d: no moon shadows: the sun's hidden roof would put every room in the moon's shadow
-  moon.castShadow = false;
-  moon.shadow.mapSize.set(2048, 2048);
-  const sc = moon.shadow.camera;
-  sc.left = sc.bottom = -span * 0.85;
-  sc.right = sc.top = span * 0.85;
-  sc.near = 1;
-  sc.far = 30;
-  showLevel();
-  moon.shadow.bias = -0.0008;
-  moon.shadow.normalBias = 0.04;
-  moon.shadow.radius = 4;
-  scene.add(moon, moon.target);
-
-  // house3d: the sun, from Home Assistant's sun.sun, turned to the plan by its true north.
-  const NORTH = rad(config.north || 0);                      // plan up -> true north, clockwise
-  const northDir = new THREE.Vector3(Math.sin(NORTH), 0, -Math.cos(NORTH));
-  const eastDir = new THREE.Vector3(Math.cos(NORTH), 0, Math.sin(NORTH));
-  const sun = new THREE.DirectionalLight(0xffe7c2, 0);
-  sun.castShadow = true;
-  sunLight = sun;
-  sun.shadow.mapSize.setScalar(G.sunDetail);
-  Object.assign(sun.shadow.camera, { left: -span * 0.85, bottom: -span * 0.85, right: span * 0.85, top: span * 0.85, near: 1, far: 40 });
-  sun.shadow.bias = -0.0008;
-  sun.shadow.normalBias = 0.04;
-  sun.shadow.radius = 3;
-  scene.add(sun, sun.target);
-
-  // Bounced daylight: rooms with windows get a soft fill, more when the sun faces their windows
-  // (a cheap stand-in for global illumination; the sun's own beam only enters through glass).
-  const roomWindows = new Map(); // room id -> [{ nx, nz, area }]
-  for (const o of config.openings) {
-    if (o.type !== 'window') continue;
-    const alongX = o.from[1] === o.to[1];
-    const len = Math.abs(alongX ? o.to[0] - o.from[0] : o.to[1] - o.from[1]);
-    const mid = [(o.from[0] + o.to[0]) / 2, (o.from[1] + o.to[1]) / 2];
-    const inside = (x, z) => config.roomParts.find((r) => r.level === o.level && x > r.x && x < r.x + r.w && z > r.z && z < r.z + r.d);
-    for (const sgn of [1, -1]) {
-      const nx = alongX ? 0 : sgn, nz = alongX ? sgn : 0;      // try both sides of the wall
-      const r = inside(mid[0] - nx * 0.15, mid[1] - nz * 0.15); // the room is behind the outward normal
-      if (!r || inside(mid[0] + nx * 0.15, mid[1] + nz * 0.15)) continue; // an inner wall: no daylight
-      if (!roomWindows.has(r.id)) roomWindows.set(r.id, []);
-      roomWindows.get(r.id).push({ nx, nz, area: len * Math.max(0.3, (o.head ?? 2.1) - (o.sill ?? 0.85)), level: o.level,
-        mid, len, sill: o.sill ?? 0.85, head: o.head ?? 2.1 });
+  // house3d: walking, the floor above stays too (seen up a stairwell or a double-height room), and
+  // the floor on show and that one stand at full height with their ceilings. From inside, the
+  // floors below show only through their windows and gardens (their outer walls, outdoor parts),
+  // so their indoor furniture is not drawn — except the floor right under a stairwell or void of
+  // the floor walked on, which shows through it.
+  function showLevel({ quiet = false } = {}) {
+    const above = walking ? aboveOf(level) : null;
+    const seenBelow = walking && hasVoid(level) ? belowOf(level) : null;
+    // Show units on either climb target before arrival. On descent the lower floor also
+    // needs its interior and standing shell; the floor above already has both.
+    const target = walking ? walker.climbingTo : null;
+    const descending = target && levelById.get(target)?.elevation < level.elevation ? target : null;
+    for (const [id, { group, house, inside }] of floors) {
+      group.visible = levelById.get(id).elevation <= level.elevation || id === above?.id;
+      inside.visible = !walking || id === level.id || id === above?.id || id === seenBelow?.id || id === descending;
+      const shell = Boolean(walking) && (id === level.id || id === above?.id || id === descending);
+      house.stand(shell);
+      if (shell) shellOf(id).visible = true;
+      else if (shells.has(id)) shells.get(id).visible = false;
     }
-  }
-  const fills = [];
-  for (const [id, wins] of roomWindows) {
-    const parts = config.roomParts.filter((r) => r.id === id);
-    const x0 = Math.min(...parts.map((r) => r.x)), x1 = Math.max(...parts.map((r) => r.x + r.w));
-    const z0 = Math.min(...parts.map((r) => r.z)), z1 = Math.max(...parts.map((r) => r.z + r.d));
-    const lvl = levelById.get(parts[0].level);
-    const light = new THREE.PointLight(0xfff1dc, 0, Math.max(x1 - x0, z1 - z0) * 1.3, 1.4);
-    light.position.set((x0 + x1) / 2, lvl.elevation + lvl.wallHeight * 0.75, (z0 + z1) / 2);
-    scene.add(light);
-    fills.push({ light, wins, level: lvl.id });
-  }
-  // Daylight through each window: a soft, wide, shadowless beam from the glass onto the floor in
-  // front of it. Sky light always (by day); much more, and warm, when the sun faces the window.
-  const windowBeams = [];
-  for (const wins of roomWindows.values()) {
-    for (const w of wins) {
-      const lvl = levelById.get(w.level);
-      const y = lvl.elevation + (w.sill + w.head) / 2;
-      const beam = new THREE.SpotLight(0xdfeaff, 0, 7, 1.05, 1, 1.6);
-      beam.position.set(w.mid[0] + w.nx * 0.25, y, w.mid[1] + w.nz * 0.25);
-      beam.target.position.set(w.mid[0] - w.nx * 2.4, lvl.elevation, w.mid[1] - w.nz * 2.4);
-      beam.castShadow = false;
-      beam.visible = G.windowLight; // hidden lights cost nothing in the shaders
-      scene.add(beam, beam.target);
-      windowBeams.push({ beam, w, level: lvl.id });
-    }
-  }
-  const glow = (color, text = null) => {
-    const c = document.createElement('canvas');
-    c.width = c.height = 128;
-    const g = c.getContext('2d');
-    if (text) {
-      g.fillStyle = 'rgba(10,14,24,.75)'; g.beginPath(); g.arc(64, 64, 46, 0, Math.PI * 2); g.fill();
-      g.fillStyle = color; g.font = 'bold 64px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText(text, 64, 68);
-    } else {
-      const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-      grad.addColorStop(0, color); grad.addColorStop(0.25, color); grad.addColorStop(1, 'rgba(255,200,120,0)');
-      g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
-    }
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  };
-  const sunDisc = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow('#fff1c9'), transparent: true, depthWrite: false, toneMapped: false }));
-  sunDisc.scale.setScalar(span * 0.16);
-  sunDisc.visible = false;
-  scene.add(sunDisc);
-  // an "N" on the base, on the true-north side of the model
-  const northMark = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow('#ff6b5a', 'N'), transparent: true, depthWrite: false }));
-  northMark.scale.setScalar(0.9);
-  scene.add(northMark);
-  let sunState = null;
-  function placeSun() {
-    const base = new THREE.Vector3(center.x, level.elevation, center.z);
-    northMark.position.copy(base).addScaledVector(northDir, span * 0.5 + 0.45).setY(level.elevation + 0.35);
-    const el = sunState ? rad(sunState.elevation) : -1;
-    const up = Math.max(0, Math.sin(el));
-    const day = Math.min(1, Math.max(0, sunState ? sunState.elevation / 25 : 0));   // 0 at the horizon, 1 from 25°
-    const az = sunState ? rad(sunState.azimuth) : 0;
-    const dir = northDir.clone().multiplyScalar(Math.cos(az)).addScaledVector(eastDir, Math.sin(az))
-      .multiplyScalar(Math.cos(el)).setY(Math.sin(el)).normalize();
-    sun.position.copy(base).addScaledVector(dir, 18);
-    sun.target.position.copy(base);
-    sun.intensity = up > 0 ? 0.6 + 2.6 * day : 0;
-    // bounced daylight in rooms with windows: some from the sky always, more from sun on the glass
-    for (const f of fills) {
-      let sky = 0, direct = 0;
-      for (const w of f.wins) {
-        sky += w.area;
-        direct += w.area * Math.max(0, w.nx * dir.x + w.nz * dir.z);
+    levelUnits = [];
+    for (const units of [lights, acs]) {
+      for (const unit of units.values()) {
+        const current = unit.cfg.level === level.id;
+        unit.group.visible = current || unit.cfg.level === target;
+        if (current) levelUnits.push(unit); // the destination is pickable only after arrival
       }
-      f.light.intensity = up > 0 && f.level === level.id ? day * (0.2 * sky + 0.8 * direct) : 0;
-      f.light.color.set('#dfe9ff').lerp(new THREE.Color('#ffe2b8'), Math.min(1, direct / Math.max(sky, 0.01)));
     }
-    sun.color.set('#ff9a52').lerp(new THREE.Color('#fff3dc'), day);
-    moon.intensity = 0.6 * (1 - day);
-    sky.intensity = 0.42 + 0.3 * day; // daylight comes in through the windows, not from everywhere
-    for (const { beam, w, level: lid } of windowBeams) {
-      const facing = Math.max(0, w.nx * dir.x + w.nz * dir.z) * Math.cos(el);
-      beam.intensity = up > 0 && lid === level.id ? day * w.area * (2.2 + 9 * facing) : 0;
-      beam.color.set('#dfeaff').lerp(new THREE.Color('#ffd7a0'), Math.min(1, facing * 1.5));
-    }
-    for (const f of floors.values()) {
-      const g = f.house.glass;
-      if (!g) continue;
-      g.emissive.set('#3d5fae').lerp(new THREE.Color('#e6f0ff'), day);
-      g.emissiveIntensity = 0.5 + 1.1 * day;
-      g.opacity = 0.22 + 0.25 * day;
-    }
-    sky.color.set('#8ea6ff').lerp(new THREE.Color('#bcd4ff'), day);
-    sunDisc.visible = up > 0;
-    sunDisc.position.copy(base).addScaledVector(dir, span * 1.15);
-    sunDisc.material.color.set('#ffb36b').lerp(new THREE.Color('#ffffff'), day);
+    budget.assignShadows({ quiet });
+    daylight.showLevel(); // the moon aims at the floor on show, the sun lights it
+    shadowFrames = 1; // the walls standing up or sinking ask again when they stop (updateWalls)
+    if (!quiet) sceneCut = true;
   }
-  placeSun();
-  sunPlaced = placeSun;
+
+  // house3d: sky, sun, moon and window daylight (three/daylight.js); the night look (prefs.js
+  // nightLook, three/nightlook.js): its values at the current daylight land in `look`
+  let look = null;
+  const daylight = createDaylight({
+    scene, renderer, config, G, center, span, background, level: () => level, levelById, roomLight,
+    glass: [...floors.values()].map((f) => f.house.glass).filter(Boolean),
+    onLook: (p) => { look = p; },
+  });
+  daylight.setLook(nightLook());
+  // house3d: which lamps cast shadows and which lights are shaded (three/lightbudget.js)
+  const budget = createLightBudget({ renderer, scene, G, lamps: lights, shadowLights: lampShadowLights, level: () => level, daylight: daylight.beams });
+  showLevel();
 
   /* ---------- post-processing ---------- */
 
-  // Glow = bloom post-processing (into a 4x MSAA half-float target). Without it the renderer
-  // tone-maps and converts to sRGB itself, straight onto the canvas. Built only when wanted.
-  let target = null;
-  let composer = null;
-  function ensureComposer() {
-    if (composer) return;
-    target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
-    composer = new EffectComposer(renderer, target);
-    composer.addPass(new RenderPass(scene, camera));
-    composer.addPass(new UnrealBloomPass(new THREE.Vector2(4, 4), 0.34, 0.5, 1.0));
-    composer.addPass(new OutputPass());
-    composer.setPixelRatio(renderer.getPixelRatio());
-    if (width && height) composer.setSize(width, height);
-  }
-  // house3d: low power glow (G.glowLite): the same bloom at a fraction of the cost (three/glow.js).
-  let bloom = null;
+  // house3d: every frame goes through three/post.js: the scene into an HDR target (MSAA there:
+  // G.msaa), temporal anti-aliasing (G.taa, three/taa.js), the glow (G.glow) and the composite
+  // (FXAA when there is neither MSAA nor TAA: G.fxaa; tone mapping, sRGB) onto the canvas. Dynamic
+  // resolution draws the scene into part of the same target.
+  const makePost = () => new PostPipeline(renderer, { samples: G.msaa ?? 0, fxaa: Boolean(G.fxaa), taa: Boolean(G.taa) });
+  let post = makePost();
+  let sceneChanged = false; // house3d: something in the scene (not the camera) changed this frame (TAA takes it up faster)
   const bufferSize = new THREE.Vector2();
-  function ensureBloom() {
-    if (bloom) return;
-    bloom = new LiteBloom(renderer, { samples: G.glowSamples ?? 0 });
-    renderer.getDrawingBufferSize(bufferSize);
-    bloom.setSize(bufferSize.x, bufferSize.y);
-  }
-
-  // house3d: low power light budget (G.lightBudget). three.js shades every visible light in every
-  // pixel, even at intensity 0, and on the Tab S3 the 11 lamps that were off cost a quarter of the
-  // frame. Lights that are off leave the scene; to keep a lamp switching on or off from recompiling
-  // every material, a fixed number of slots per light type stays in the shaders, idle lights
-  // filling the ones no lit light needs. More lit lights than slots grows the slots (once).
-  const LIGHT_SLOTS = { PointLight: 3, SpotLight: 2 };
-  const slotCount = { PointLight: 0, SpotLight: 0 };
-  const beamSet = new Set(windowBeams.map((b) => b.beam));
-  let localLights = null;
-  let budgeted = false;
-  let litKey = '';
-  const shownInScene = (o) => { for (let p = o.parent; p; p = p.parent) if (!p.visible) return false; return true; };
-  function budgetLights() {
-    if (!localLights) {
-      localLights = [];
-      scene.traverse((o) => { if (o.isPointLight || o.isSpotLight) localLights.push(o); });
-    }
-    if (!G.lightBudget) {
-      if (budgeted) {
-        for (const l of localLights) l.visible = beamSet.has(l) ? G.windowLight : true;
-        budgeted = false;
-      }
-      return;
-    }
-    budgeted = true;
-    // Shadow slots follow the lamps that are on: reassign when that set changes.
-    if (G.shadowMix === false && sunLight) {
-      // no sun shadow at night (nothing to cast, and it frees lamps of either kind to cast)
-      const want = Boolean(G.sunShadows) && sunLight.intensity > 0;
-      if (sunLight.castShadow !== want) { sunLight.castShadow = want; renderer.shadowMap.needsUpdate = true; }
-    }
-    if (G.lampShadows) {
-      const key = [...lights.values()].filter((u) => u.cfg.level === level.id && isLit(u)).map((u) => u.cfg.id).join(',')
-        + `|sun:${Boolean(sunLight?.castShadow)}`;
-      if (key !== litKey) {
-        litKey = key;
-        const before = new Map(lampShadowLights.map((l) => [l, l.castShadow]));
-        assignShadows();
-        let changed = false;
-        for (const [l, was] of before) if (l.castShadow !== was) { l.shadow.needsUpdate = true; changed = true; }
-        if (changed) renderer.shadowMap.needsUpdate = true;
-      }
-    }
-    for (const type of ['PointLight', 'SpotLight']) {
-      const lit = [];
-      const idle = [];
-      for (const l of localLights) {
-        if (l.type !== type) continue;
-        if (beamSet.has(l) && !G.windowLight) { l.visible = false; continue; }
-        if (!shownInScene(l)) continue; // another floor: not in the shaders anyway
-        (l.intensity > 0 || l.castShadow ? lit : idle).push(l);
-      }
-      slotCount[type] = Math.max(slotCount[type], LIGHT_SLOTS[type], lit.length);
-      let free = slotCount[type] - lit.length;
-      for (const l of lit) l.visible = true;
-      for (const l of idle) { l.visible = free > 0; free--; }
-    }
-  }
+  let renderScale = 1; // share of the canvas resolution the scene is drawn at (dynamic resolution)
 
   let benchCpu = null; // house3d: world.bench() collects the CPU time of each draw here
   let benchDrawn = []; // …and when each draw started
@@ -460,175 +261,113 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     glBad++;
     if (glBad === 2) {
       console.warn(`[house3d] GL error ${err} on every frame: freeing and rebuilding the shadow maps`);
-      if (G.glowLite && composer) { composer.dispose(); target?.dispose(); composer = null; target = null; }
       rebuildShadowMaps();
     } else if (glBad === 4 && G.lampShadows) {
       glFault = `lamp shadows off for this session (GL error ${err})`;
       console.warn(`[house3d] ${glFault}`);
       G.lampShadows = false;
-      litKey = '';
-      assignShadows();
+      budget.reassignShadows();
       rebuildShadowMaps();
     }
   }
 
+  // Draws a frame; returns the CPU time it took (ms; the GPU works on after that).
   const draw = (dt) => {
-    const t0 = benchCpu ? performance.now() : 0;
+    const t0 = performance.now();
     if (benchCpu) benchDrawn.push(t0);
     if (benchCpu) renderer.info.reset();
     drawFrame(dt);
-    checkGpu(performance.now());
+    const cpu = performance.now() - t0;
+    checkGpu(t0 + cpu);
     if (benchCpu) {
-      benchCpu.push(performance.now() - t0);
+      benchCpu.push(cpu);
       benchInfo.calls = renderer.info.render.calls;
       benchInfo.tris = renderer.info.render.triangles;
     }
+    return cpu;
   };
-  const drawFrame = (dt) => {
-    budgetLights();
+  const drawFrame = () => {
+    budget.update();
+    roomLight.update(level.id, lampLights.get(level.id) || []);
+    // house3d: lamp dots and strips keep a minimum size on screen (lights.js setGlowScreen)
+    setGlowScreen((post.height * renderScale) / 2, (G.glowMinPx ?? 0) * prStill() * renderScale);
+    post.setGlow({ strength: look.glow, threshold: look.threshold }); // the night look's glow
     // The merged shadow blockers are drawn only into shadow maps (colorWrite off): show them for
     // the frames that redraw a shadow map, so the other frames skip them.
     const shadowPass = blockers.length > 0 && renderer.shadowMap.needsUpdate;
     if (shadowPass) for (const m of blockers) m.visible = true;
-    if (!G.glow) renderer.render(scene, camera);
-    else if (G.glowLite) { ensureBloom(); bloom.render(scene, camera); }
-    else { ensureComposer(); composer.render(dt); } // made on the first glowing frame (after the size is known)
+    post.render(scene, camera, { scale: renderScale, glow: Boolean(G.glow), reactive: sceneChanged, cut: sceneCut });
+    sceneChanged = sceneCut = false;
     if (shadowPass) for (const m of blockers) m.visible = false;
   };
 
-  /* ---------- camera rig ---------- */
+  /* ---------- camera rig (three/orbit.js) ---------- */
 
   let rigPx = 0; // house3d: on-screen camera movement of the last frame (CSS px), see updateRig
-  const rig = {
-    az: baseAz, el: baseEl, dist: 30, target: center.clone(),
-    goal: { az: baseAz, el: baseEl, dist: 30, target: center.clone() },
-    zoom: 1, focus: null,
-    pan: new THREE.Vector3(), // the view's centre, moved off what it is framing
-    framed: center.clone(),   // the centre of what it is framing
-  };
-  // Where the person has put the camera: a room is framed from this angle, and leaving a room
-  // or a device goes back to this whole view.
-  const home = { az: baseAz, el: baseEl, zoom: 1, pan: new THREE.Vector3() };
-  // The same direction as `az`, the fewest degrees from `from`, so a full turn is not unwound.
-  const nearestAz = (az, from) => from + ((((az - from) % 360) + 540) % 360) - 180;
   let width = 1;
   let height = 1;
   let topInset = 0;    // pixels at the top covered by the header
   let bottomInset = 0; // pixels at the bottom covered by the panel
-
   const v = new THREE.Vector3();
-  const right = new THREE.Vector3();
-  const up = new THREE.Vector3();
-  const fwd = new THREE.Vector3();
 
-  function basis(az, el) {
-    const a = rad(az);
-    const e = rad(el);
-    fwd.set(-Math.sin(a) * Math.cos(e), -Math.sin(e), -Math.cos(a) * Math.cos(e));
-    right.set(Math.cos(a), 0, -Math.sin(a));
-    up.crossVectors(right, fwd);
-  }
-
-  // Smallest distance at which `box` fits the usable part of the viewport.
-  function fitDistance(box, az, el, fill) {
-    basis(az, el);
-    const c = box.getCenter(new THREE.Vector3());
-    const usableH = Math.max(0.3, (height - topInset - bottomInset) / height);
-    const tanV = Math.tan(rad(camera.fov / 2)) * fill * usableH;
-    const tanH = Math.tan(rad(camera.fov / 2)) * camera.aspect * fill;
-    let dist = 0;
-    for (let i = 0; i < 8; i++) {
-      v.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).sub(c);
-      const depth = v.dot(fwd);
-      dist = Math.max(dist, Math.abs(v.dot(right)) / tanH - depth, Math.abs(v.dot(up)) / tanV - depth);
+  // house3d: a framing box grown to take in the fixtures it is about (a garden lamp beyond the
+  // rooms' outline must stay on screen, where it can be tapped).
+  function withFixtures(box, keep) {
+    for (const u of [...lights.values(), ...acs.values()]) {
+      if (u.cfg.level !== level.id || !keep(u.cfg)) continue;
+      box.expandByPoint(v.set(u.group.position.x, box.min.y, u.group.position.z));
     }
-    return { dist, center: c };
+    return box;
   }
-
-  function frameGoal() {
-    const f = rig.focus;
-    let box;
-    let fill = 0.96;
+  // What a focus frames: the floor on show (null), a room, or an AC (seen from its own angle).
+  function viewOf(f) {
     const y = level.elevation;
     const H = level.wallHeight;
     if (f?.kind === 'room') {
       const r = config.rooms.find((x) => x.id === f.id);
-      box = new THREE.Box3(new THREE.Vector3(r.x, y, r.z), new THREE.Vector3(r.x + r.w, y + H * 0.75, r.z + r.d));
-      fill = 0.84;
-    } else if (f?.kind === 'ac') {
+      const box = new THREE.Box3(new THREE.Vector3(r.x, y, r.z), new THREE.Vector3(r.x + r.w, y + H * 0.75, r.z + r.d));
+      return { box: withFixtures(box, (c) => c.room === f.id), fill: 0.84 };
+    }
+    if (f?.kind === 'ac') {
       const unit = acs.get(f.id);
       const p = unit.group.getWorldPosition(new THREE.Vector3());
       const out = new THREE.Vector3(0, 0, 1).applyQuaternion(unit.group.quaternion);
-      box = new THREE.Box3().setFromCenterAndSize(
+      const box = new THREE.Box3().setFromCenterAndSize(
         new THREE.Vector3(p.x + out.x * 1.3, y + 1.25, p.z + out.z * 1.3), new THREE.Vector3(3.6, 2.6, 3.6));
-      fill = 0.92;
-    } else {
-      const b = level.bounds;
-      box = new THREE.Box3(new THREE.Vector3(b.minX, y, b.minZ), new THREE.Vector3(b.maxX, y + H * 0.8, b.maxZ));
+      return { box, fill: 0.92, az: acView(unit.cfg), el: 30 };
     }
-    const { dist, center: c } = fitDistance(box, rig.goal.az, rig.goal.el, fill);
-    rig.goal.dist = dist * rig.zoom;
-    rig.framed.copy(c);
     const b = level.bounds;
-    rig.goal.target.copy(c).add(rig.pan);
-    rig.goal.target.x = clamp(rig.goal.target.x, b.minX - PAN_MARGIN, b.maxX + PAN_MARGIN);
-    rig.goal.target.z = clamp(rig.goal.target.z, b.minZ - PAN_MARGIN, b.maxZ + PAN_MARGIN);
-    rig.pan.subVectors(rig.goal.target, c);
+    const box = new THREE.Box3(new THREE.Vector3(b.minX, y, b.minZ), new THREE.Vector3(b.maxX, y + H * 0.8, b.maxZ));
+    return { box: withFixtures(box, () => true), fill: 0.96 };
   }
+  const orbit = createOrbit({
+    camera, config, level: () => level, view: viewOf, onView,
+    viewport: () => ({ width, height, top: topInset, bottom: bottomInset }),
+  });
+  const rig = orbit.rig;
 
-  // Where on the floor a point `px, py` pixels off the view's centre lies, relative to that centre.
-  function floorOffset(px, py, dist) {
-    const a = rad(rig.goal.az);
-    const scale = (2 * dist * Math.tan(rad(camera.fov / 2))) / height;
-    const away = (-py * scale) / Math.max(PAN_TILT_MIN, Math.sin(rad(rig.goal.el)));
-    return {
-      x: Math.cos(a) * px * scale - Math.sin(a) * away,
-      z: -Math.sin(a) * px * scale - Math.cos(a) * away,
-    };
-  }
-
-  // Tells the page whether the camera is somewhere it can be sent back from.
-  let viewMoved = false;
-  function reportView() {
-    const off = Math.abs(nearestAz(rig.goal.az, baseAz) - baseAz) > 1 || Math.abs(rig.goal.el - baseEl) > 1
-      || Math.abs(rig.zoom - 1) > 0.01 || rig.pan.lengthSq() > 0.01;
-    if (off !== viewMoved) { viewMoved = off; onView(off); }
-  }
-
-  // The person moved the camera: remember it, so it is still there after a room or a device.
-  function userMoved() {
-    if (rig.focus?.kind !== 'ac') { home.az = rig.goal.az; home.el = rig.goal.el; }
-    if (!rig.focus) { home.zoom = rig.zoom; home.pan.copy(rig.pan); }
-    reportView();
-  }
-
+  let climbDressed = null; // the climb target showLevel last dressed (walker.climbingTo)
   function updateRig(dt, instant = false) {
-    // Two fingers move the model with them, so it stays under them; the rest glides.
-    const held = pinch || magnify || performance.now() < wheelUntil;
-    const k = instant ? 1 : 1 - Math.exp(-dt * (held ? 28 : 5.5));
-    const g = rig.goal;
-    const delta = Math.abs(g.az - rig.az) + Math.abs(g.el - rig.el) + Math.abs(g.dist - rig.dist) * 2
-      + rig.target.distanceTo(g.target) * 4;
-    // house3d: how far the model moves on screen this frame, in CSS pixels (turn + tilt of a point
-    // half the model's span from the centre, zoom, pan). Dynamic resolution redraws sharp as soon
-    // as this drops below half a pixel: the last second of a glide is too slow to see.
-    const focal = height / (2 * Math.tan(rad(camera.fov) / 2));
-    const half = span * 0.5;
-    rigPx = (rad(Math.abs(g.az - rig.az) + Math.abs(g.el - rig.el)) * k * half / rig.dist
-      + (Math.abs(g.dist - rig.dist) * k / rig.dist) * (half / rig.dist)
-      + (rig.target.distanceTo(g.target) * k) / rig.dist) * focal;
-    rig.az += (g.az - rig.az) * k;
-    rig.el += (g.el - rig.el) * k;
-    rig.dist += (g.dist - rig.dist) * k;
-    rig.target.lerp(g.target, k);
-    basis(rig.az, rig.el);
-    camera.position.copy(rig.target).addScaledVector(fwd, -rig.dist);
-    camera.up.set(0, 1, 0);
-    camera.lookAt(rig.target);
+    // house3d: walking, the walk camera has the view (three/walk.js)
+    if (walking) {
+      const moved = walker.update(dt);
+      // a stair climb began or ended: dress / undress its target floor (a descent's shell + lamps)
+      if (walker.climbingTo !== climbDressed) { climbDressed = walker.climbingTo; showLevel({ quiet: true }); }
+      rigPx = moved ? 10 : 0;
+      daylight.aimMoon(rec.moonAz ?? walker.yaw);
+      return moved;
+    }
+    const moved = orbit.update(dt, instant);
+    // Dynamic resolution redraws sharp as soon as this drops below half a pixel.
+    rigPx = orbit.px;
+    // house3d: a tall portrait stage (the model-first phone layout) frames a wide floor from far
+    // away: the far plane keeps the whole model behind it
+    const far = Math.max(120, Math.ceil((rig.dist + span * 1.5) / 20) * 20);
+    if (camera.far !== far) { camera.far = far; camera.updateProjectionMatrix(); }
     const a = rad(rig.az);
     for (const { house } of floors.values()) house.view(Math.sin(a), Math.cos(a));
-    placeMoon(rig.az);
-    return delta > 0.002;
+    daylight.aimMoon(rec.moonAz ?? rig.az);
+    return moved;
   }
 
   // The outer walls follow the camera. The shadows wait for it to stop, so turning never stutters.
@@ -661,46 +400,80 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     wake();
   });
 
-  /* ---------- picking ---------- */
+  /* ---------- picking (three/picking.js) ---------- */
 
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   let hovered = null;
-  let drag = null;
 
-  function pick(ev) {
-    const r = canvas.getBoundingClientRect();
-    ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  const vSee = new THREE.Vector3();
+  // house3d: walking, a device behind a wall cannot be picked through it
+  const seesUnit = (u) => {
+    if (!walking) return true;
+    u.anchor(vSee);
+    return walker.sees(vSee.x, vSee.z);
+  };
+  // Shown on screen: no hidden group above it (an outer wall sunk for the camera hides its curtains).
+  const shownUnit = (u) => { for (let o = u.group; o; o = o.parent) if (!o.visible) return false; return true; };
+  const unitRoots = new Set([...lights.values(), ...acs.values()].map((u) => u.group));
+  const originals = new Set(batches.flatMap((b) => b.originals));
+  const picker = createPicker({
+    camera,
+    viewport: () => ({ width, height }),
+    units: () => levelUnits,
+    sees: seesUnit,
+    occluderRoot: () => (walking ? null : floors.get(level.id).group),
+    isUnit: (o) => unitRoots.has(o),
+    isOriginal: (m) => originals.has(m),
+  });
+
+  const canvasPoint = (p) => { const r = canvas.getBoundingClientRect(); return { x: p.x - r.left, y: p.y - r.top, left: r.left, top: r.top }; };
+  function aim(sx, sy) {
+    ndc.set((sx / width) * 2 - 1, -(sy / height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
-    const hits = raycaster.intersectObjects(hitTargets, false);
-    if (!hits.length) return null;
-    // Devices win over the floor they stand on.
-    const device = hits.find((h) => h.object.userData.kind !== 'room');
-    return (device || hits[0]).object.userData;
   }
+  // The room floor under canvas point (sx, sy): { room, point } or null.
+  function floorUnder(sx, sy) {
+    aim(sx, sy);
+    const h = raycaster.intersectObjects(floors.get(level.id).house.floors, false)[0];
+    return h ? { room: h.object.userData.id, point: h.point } : null;
+  }
+  // Candidates as the chooser wants them: client px of each device, nearest first.
+  const choices = (many, c) => many.map((m) => ({ kind: m.kind, id: m.id, d: m.d, x: c.left + m.x, y: c.top + m.y }));
 
-  // house3d: every device under or close to a touch, nearest first. Several = ask which one.
-  const NEAR_PX = 36;
-  function candidates(ev) {
-    const r = canvas.getBoundingClientRect();
-    const px = ev.clientX - r.left, py = ev.clientY - r.top;
-    ndc.set((px / r.width) * 2 - 1, -(py / r.height) * 2 + 1);
-    raycaster.setFromCamera(ndc, camera);
-    const out = new Map();
-    for (const hit of raycaster.intersectObjects(hitTargets, false)) {
-      const t = hit.object.userData;
-      if (t.kind !== 'room') out.set(`${t.kind}|${t.id}`, { kind: t.kind, id: t.id, d: 0 });
-    }
-    for (const u of [...lights.values(), ...acs.values()]) {
-      if (!u.group.visible) continue;
-      u.anchor(v).project(camera);
-      if (v.z > 1) continue;
-      const d = Math.hypot((v.x * 0.5 + 0.5) * width - px, (-v.y * 0.5 + 0.5) * height - py);
-      const t = u.hit.userData;
-      const k = `${t.kind}|${t.id}`;
-      if (d < NEAR_PX && (!out.has(k) || out.get(k).d > d)) out.set(k, { kind: t.kind, id: t.id, d });
-    }
-    return [...out.values()].sort((a, b) => a.d - b.d);
+  // A world point on screen (CSS px on the canvas), or null behind the camera.
+  const toScreen = (p) => {
+    v.copy(p).project(camera);
+    return v.z > 1 ? null : { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
+  };
+
+  /* house3d: dragging a curtain or a skylight shade along its way of opening sets its position. */
+  const isCover = (cfg) => (cfg.type === 'curtain' || cfg.type === 'skylight') && !cfg.dumb;
+  const coverUnits = (id) => {
+    const entity = lights.get(id)?.cfg.link?.id;
+    return [...lights.values()].filter((u) => u.cfg.id === id || (entity && u.cfg.link?.id === entity));
+  };
+  function previewCover(id, value) {
+    for (const u of coverUnits(id)) { u.goal = value; u.delay = 0; }
+    wake();
+  }
+  // Where a press at (sx, sy) meets a cover's hit box (else its anchor).
+  function coverPoint(unit, sx, sy) {
+    aim(sx, sy);
+    return raycaster.intersectObject(unit.hit, false)[0]?.point.clone() || unit.anchor(new THREE.Vector3());
+  }
+  // The screen direction that opens the cover under `c.point`, and how many px is fully open,
+  // if the first movement (dx, dy) runs along it; else null (the drag turns the view). (coverdrag.js)
+  function coverAxis(c, dx, dy) {
+    const unit = lights.get(c.id);
+    const { gather, shut } = coverEnds(unit.cfg, unit.group.worldToLocal(c.point.clone()).x);
+    return dragAxis(toScreen(unit.group.localToWorld(gather)), toScreen(unit.group.localToWorld(shut)), dx, dy);
+  }
+  function cancelCover(cover) {
+    if (!cover?.axis) return;
+    for (const u of coverUnits(cover.id)) u.apply(store.state.lights[u.cfg.id]);
+    onCover?.(cover.id, null, 'cancel');
+    wake();
   }
 
   function unitOf(t) {
@@ -714,277 +487,383 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
   }
 
+  // The device under the mouse (the 3D model grows a little); also the pressed device of a touch.
+  let pressed = null;
+  const lift = (t, on) => { const u = unitOf(t); if (u) u.hoverGoal = on ? 1 : 0; };
+  const sameTarget = (a, b) => Boolean(a && b && a.kind === b.kind && a.id === b.id);
   function setHover(t) {
-    const same = hovered?.kind === t?.kind && hovered?.id === t?.id;
-    if (same) return;
-    const prev = unitOf(hovered);
-    if (prev) prev.hoverGoal = 0;
+    if (sameTarget(hovered, t) || (!hovered && !t)) return;
+    if (hovered && !sameTarget(hovered, pressed)) lift(hovered, false);
     hovered = t && t.kind !== 'room' ? t : null;
-    const next = unitOf(hovered);
-    if (next) next.hoverGoal = 1;
-    canvas.style.cursor = hovered ? 'pointer' : drag?.moved ? 'grabbing' : 'grab';
+    if (hovered) lift(hovered, true);
+    canvas.style.cursor = hovered ? 'pointer' : 'grab';
     onHover(hovered ? { ...hovered, ...screenAnchor(hovered) } : null);
     wake();
   }
-
-  // Two fingers move the model and pinch to zoom, keeping what is under them under them.
-  // A mouse moves it the same way, with the right or middle button or Shift held.
-  const fingers = new Map();
-  let pinch = null;
-  let magnify = null;  // a trackpad's pinch
-  let wheelMode = null;
-  let wheelAt = 0;
-  let wheelUntil = 0;
-  const pair = () => {
-    const [a, b = a] = fingers.values();
-    return [a, b];
-  };
-  const spread = () => {
-    const [a, b] = pair();
-    return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
-  };
-  // A point of the window, in pixels off the centre of the view.
-  const offCentre = (x, y) => {
-    const r = canvas.getBoundingClientRect();
-    return { x: x - r.left - width / 2, y: y - r.top - height / 2 - (topInset - bottomInset) / 2 };
-  };
-  const between = () => {
-    const [a, b] = pair();
-    return offCentre((a.x + b.x) / 2, (a.y + b.y) / 2);
-  };
-  // The spot on the floor at a point off the centre, and moving the view to put it back there.
-  const spotAt = (m) => {
-    const off = floorOffset(m.x, m.y, rig.goal.dist);
-    return { x: rig.goal.target.x + off.x, z: rig.goal.target.z + off.z };
-  };
-  function holdSpot(spot, m) {
-    const off = floorOffset(m.x, m.y, rig.goal.dist);
-    rig.pan.set(spot.x - off.x - rig.framed.x, 0, spot.z - off.z - rig.framed.z);
-    frameGoal();
-    userMoved();
+  // Touch-down feedback: the device the finger is on lifts at once (and a ring shows its target),
+  // or every device it may mean gets a faint ring.
+  function showPress(res, c, type) {
+    if (type === 'mouse') return;
+    const ring = (m, chosen) => {
+      const r = picker.reach(m.unit, type);
+      return r && { x: c.left + r.x, y: c.top + r.y, size: r.size, chosen };
+    };
+    if (res.target) {
+      pressed = res.target;
+      lift(pressed, true);
+      const item = ring(res.list[0], true);
+      feedback.press(item ? [item] : []);
+    } else if (res.many) {
+      feedback.press(res.many.map((m) => ring(m, false)).filter(Boolean));
+    }
     wake();
   }
-  function zoomTo(zoom, spot, m) {
-    rig.zoom = clamp(zoom, ZOOM_MIN, ZOOM_MAX);
-    frameGoal();
-    holdSpot(spot, m);
+  function endPress(taken) {
+    if (pressed && !sameTarget(hovered, pressed)) lift(pressed, false);
+    pressed = null;
+    if (taken) feedback.confirm(); else feedback.clear();
+    wake();
   }
-  function startPinch() {
-    pinch = { fingers: Math.min(2, fingers.size), spread: spread(), zoom: rig.zoom, spot: spotAt(between()) };
-  }
-  const movePinch = () => zoomTo(pinch.zoom * pinch.spread / spread(), pinch.spot, between());
 
-  canvas.addEventListener('pointerdown', (ev) => {
-    canvas.setPointerCapture(ev.pointerId);
-    fingers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    const mouseMoves = ev.pointerType === 'mouse' && (ev.button === 1 || ev.button === 2 || ev.shiftKey);
-    if (fingers.size === 2 || mouseMoves) {
-      startPinch();
-      drag = null;
-      setHover(null);
-      if (mouseMoves) canvas.style.cursor = 'grabbing';
-      return;
-    }
-    if (fingers.size > 2) return;
-    drag = { x: ev.clientX, y: ev.clientY, az: rig.goal.az, el: rig.goal.el, moved: false };
-    // house3d: pressing and holding a lamp or a device opens its controls instead of switching it
-    const under = onHold ? pick(ev) : null;
-    const many = onAmbiguous ? candidates(ev) : [];
-    if ((under && under.kind !== 'room') || many.length > 1) {
-      const d = drag;
-      const at = { x: ev.clientX, y: ev.clientY };
-      d.hold = setTimeout(() => {
-        if (drag !== d || d.moved) return;
-        d.held = true;
-        if (many.length > 1) onAmbiguous(many, at, 'hold');
-        else { unitOf(under)?.bump?.(); onHold(under); }
-        wake();
-      }, 450);
-    }
-  });
-  canvas.addEventListener('pointermove', (ev) => {
-    if (fingers.has(ev.pointerId)) fingers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    if (pinch) {
-      if (fingers.size >= pinch.fingers) movePinch();
-      return;
-    }
-    if (drag) {
-      const dx = ev.clientX - drag.x;
-      const dy = ev.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) > 5) { drag.moved = true; clearTimeout(drag.hold); setHover(null); canvas.style.cursor = 'grabbing'; }
-      if (drag.moved) {
-        rig.goal.az = drag.az - dx * 0.35;
-        rig.goal.el = clamp(drag.el + dy * 0.3, EL_MIN, EL_MAX);
-        frameGoal();
-        userMoved();
-        wake();
+  /* ---------- input (three/gestures.js) ---------- */
+
+  // One finger turns the model (walking: looks around) or drags a curtain; two fingers move it,
+  // pinch to zoom and twist to turn it, keeping what is under them under them; a mouse turns it
+  // with the left button and moves it with the right / middle button or Shift.
+  let press = null;    // the current press: { sx, sy, type, res, cover, held, chooser, mode }
+  let floorTap = null; // a first tap on a floor, waiting to see whether a second follows
+  let walkPinch = 1;
+  const clearFloorTap = () => { if (floorTap) { clearTimeout(floorTap.timer); floorTap = null; } };
+
+  // A double tap on a floor: into that room, or (on the room in focus) back out; elsewhere, closer.
+  function roomZoom(f, c) {
+    const back = f && rig.focus?.kind === 'room' && rig.focus.id === f.room;
+    if (f && onRoomZoom) onRoomZoom(back ? null : f.room);
+    else if (f) world.focus(back ? null : { kind: 'room', id: f.room });
+    else orbit.zoomAt(1 / 1.8, c.x, c.y, 9);
+    wake();
+  }
+
+  const gestures = createGestures(canvas, {
+    down(p) {
+      const c = canvasPoint(p);
+      // a finger on a gliding view stops it, and that touch does nothing else
+      if (!walking && orbit.coasting) { orbit.stop(); press = { stopper: true }; return; }
+      const res = picker.resolve(c.x, c.y, p.type);
+      press = { sx: c.x, sy: c.y, type: p.type, res, cover: null, held: false, chooser: null, mode: null };
+      // house3d: a press on a curtain may become a drag that moves it (only where a drag sends it)
+      const t = res.target;
+      const ucfg = t?.kind === 'light' ? lights.get(t.id).cfg : null;
+      if (onCover && ucfg && isCover(ucfg)) {
+        const unit = lights.get(t.id);
+        press.cover = { id: t.id, point: coverPoint(unit, c.x, c.y), v0: unit.goal, v: null, axis: null };
       }
-      return;
-    }
-    setHover(pick(ev));
+      showPress(res, c, p.type);
+    },
+    cancel() {
+      if (press && !press.stopper) endPress(false);
+      press = null;
+    },
+    // house3d: pressing and holding a device opens its controls; several near: which one; a floor
+    // with nothing near: walk in there.
+    hold(p) {
+      if (!press || press.stopper) return;
+      press.held = true;
+      const { target, many } = press.res;
+      const c = canvasPoint(p);
+      if (many && onAmbiguous) {
+        endPress(false);
+        press.chooser = onAmbiguous(choices(many, c), { x: p.x, y: p.y }, 'hold') || null;
+      } else if (target && onHold) {
+        endPress(true);
+        unitOf(target)?.bump?.();
+        onHold(target);
+      } else if (!target && !many && !walking && onWalkAt && !isConsumed()) {
+        const f = floorUnder(press.sx, press.sy);
+        endPress(false);
+        if (f) { clearFloorTap(); onWalkAt({ x: f.point.x, z: f.point.z, room: f.room }); }
+      }
+      wake();
+    },
+    holdEnd(p) {
+      press?.chooser?.commit?.(p.x, p.y);
+      press = null;
+    },
+    dragStart(p) {
+      const pr = press || { stopper: false };
+      press = pr;
+      if (!pr.stopper) endPress(false);
+      setHover(null);
+      canvas.style.cursor = 'grabbing';
+      // walking, curtains fill the view: a drag looks around unless the press held first.
+      // house3d: a cover drag starts only from a press on the curtain itself — the picker grows
+      // touch targets to a finger's size, but that halo is for taps; a drag from beside it orbits.
+      if (pr.cover && (pr.held || !walking)) {
+        aim(pr.sx, pr.sy);
+        if (raycaster.intersectObject(lights.get(pr.cover.id).hit, false).length) pr.cover.axis = coverAxis(pr.cover, p.dx, p.dy);
+      }
+      if (pr.cover?.axis) pr.mode = 'cover';
+      else if (pr.chooser?.track) pr.mode = 'choose';
+      else if (walking) pr.mode = 'look';
+      else { pr.mode = 'orbit'; orbit.grab(); }
+      this.drag(p);
+    },
+    drag(p) {
+      const pr = press;
+      if (!pr) return;
+      if (pr.mode === 'cover') {
+        const { dir, len } = pr.cover.axis;
+        pr.cover.v = clamp(pr.cover.v0 + (p.dx * dir.x + p.dy * dir.y) / len, 0, 1);
+        previewCover(pr.cover.id, pr.cover.v);
+        onCover?.(pr.cover.id, pr.cover.v, 'move');
+      } else if (pr.mode === 'choose') pr.chooser.track(p.x, p.y);
+      else if (pr.mode === 'look') walker.look(p.mx, p.my, height);
+      else if (pr.mode === 'orbit') orbit.orbitBy(p.sx, p.sy);
+      wake();
+    },
+    dragEnd(p, vel, cancelled) {
+      const pr = press;
+      press = null;
+      canvas.style.cursor = 'grab';
+      if (!pr) return;
+      if (pr.mode === 'cover') {
+        if (cancelled) cancelCover(pr.cover);
+        else onCover?.(pr.cover.id, pr.cover.v ?? pr.cover.v0, 'end');
+      } else if (pr.mode === 'choose') {
+        if (!cancelled) pr.chooser.commit?.(p.x, p.y);
+      } else if (pr.mode === 'orbit') {
+        if (cancelled) orbit.stop();
+        else orbit.release({ az: -vel.x * ORBIT_PER_PX, el: vel.y * TILT_PER_PX });
+      }
+      wake();
+    },
+    transformStart(t) {
+      if (press && !press.stopper && !press.mode) endPress(false);
+      press = null;
+      clearFloorTap();
+      setHover(null);
+      canvas.style.cursor = 'grabbing';
+      if (walking) { walkPinch = camera.fov; return; }
+      const c = canvasPoint(t);
+      orbit.grab(c.x, c.y);
+    },
+    transform(t) {
+      if (walking) {
+        walker.pinch(walkPinch, t.scale);
+      } else {
+        const c = canvasPoint(t);
+        orbit.transform(c.x, c.y, t.scale, t.rotation);
+      }
+      wake();
+    },
+    transformEnd(t, vel) {
+      canvas.style.cursor = 'grab';
+      if (walking) return;
+      const c = canvasPoint(t);
+      orbit.release({ az: vel.rotation, lz: -vel.scale, vx: vel.x, vy: vel.y, sx: c.x, sy: c.y });
+      wake();
+    },
+    // Two fingers tapped: out of the room in focus, or a step further away.
+    twoTap(p) {
+      if (walking) return;
+      if (rig.focus?.kind === 'room') {
+        if (onRoomZoom) onRoomZoom(null);
+        else world.focus(null);
+      } else {
+        const c = canvasPoint(p);
+        orbit.zoomAt(1.8, c.x, c.y, 9);
+      }
+      wake();
+    },
+    // A tap: a stair sign or doorway ring (walking), a device, a floor (twice: into that room), nothing.
+    tap(p) {
+      const pr = press;
+      press = null;
+      if (pr?.stopper) return;
+      if (isConsumed()) { endPress(false); clearFloorTap(); return; } // it only closed the floating controls
+      const c = canvasPoint(p);
+      if (walking && walker.tapMarker(c.x, c.y, toScreen)) { endPress(false); wake(); return; }
+      const res = pr?.res || picker.resolve(c.x, c.y, p.type);
+      if (res.target) {
+        clearFloorTap();
+        endPress(true);
+        if (res.target.kind === 'light') lights.get(res.target.id).bump();
+        onPick(res.target);
+        wake();
+        return;
+      }
+      endPress(false);
+      if (res.many && onAmbiguous) { clearFloorTap(); onAmbiguous(choices(res.many, c), { x: p.x, y: p.y }, 'tap'); wake(); return; }
+      if (walking) {
+        // a stair flight's treads — after the devices, so a lamp on the stairs keeps its tap
+        if (walker.tapStairs(c.x, c.y, toScreen)) { wake(); return; }
+        aim(c.x, c.y);
+        if (!walker.tapFloor(raycaster.ray)) onPick(null);
+        wake();
+        return;
+      }
+      const f = floorUnder(c.x, c.y);
+      if (p.count === 2 && floorTap) { clearFloorTap(); roomZoom(f, c); return; }
+      clearFloorTap();
+      if (!f) { onPick(null); floorTap = { timer: 0 }; return; }
+      // a floor waits a moment for a second tap (a double tap goes into the room)
+      const me = { timer: setTimeout(() => { if (floorTap === me) floorTap = null; onPick({ kind: 'room', id: f.room }); }, 280) };
+      floorTap = me;
+    },
+    hover(p) {
+      if (!p) { setHover(null); return; }
+      const c = canvasPoint(p);
+      const r = picker.resolve(c.x, c.y, 'mouse');
+      const t = r.target || r.many?.[0] || null;
+      setHover(t && { kind: t.kind, id: t.id });
+    },
+    // A trackpad scrolls the model, a mouse wheel or a pinch zooms it (walking: a wheel steps,
+    // a pinch zooms the FOV like touch).
+    wheel(w) {
+      if (walking) {
+        if (w.mode === 'pinch') walker.pinch(camera.fov, Math.exp(-w.dy * 0.0075));
+        else walker.step(-w.dy * 0.004);
+        wake();
+        return;
+      }
+      const c = canvasPoint(w);
+      if (w.mode === 'pan') orbit.panBy(c.x, c.y, w.dx, w.dy);
+      else orbit.zoomAt(Math.exp(w.dy * (w.mode === 'pinch' ? 0.0075 : 0.0015)), c.x, c.y, w.mode === 'pinch' ? 40 : 12);
+      wake();
+    },
+    // Safari's trackpad pinch and rotation.
+    magnify(phase, g) {
+      if (walking) {
+        if (phase === 'start') walkPinch = camera.fov;
+        else if (phase === 'change') walker.pinch(walkPinch, g.scale);
+        wake();
+        return;
+      }
+      const c = canvasPoint(g);
+      if (phase === 'start') orbit.grab(c.x, c.y);
+      else if (phase === 'change') orbit.transform(c.x, c.y, g.scale, g.rotation);
+      else orbit.release();
+      wake();
+    },
   });
-  const release = (ev) => {
-    fingers.delete(ev.pointerId);
-    if (pinch) { // lifting after a pinch picks nothing
-      if (!fingers.size) { pinch = null; canvas.style.cursor = 'grab'; }
-      else if (fingers.size >= 2) startPinch();
-      return;
-    }
-    if (!drag) return;
-    const wasDrag = drag.moved || drag.held; // a hold already did its thing
-    clearTimeout(drag.hold);
-    drag = null;
-    canvas.style.cursor = 'grab';
-    if (wasDrag) return;
-    if (onAmbiguous) {
-      const many = candidates(ev);
-      if (many.length > 1) { onAmbiguous(many, { x: ev.clientX, y: ev.clientY }, 'tap'); wake(); return; }
-    }
-    const t = pick(ev);
-    if (!t) { onPick(null); return; }
-    if (t.kind === 'light') lights.get(t.id).bump();
-    onPick(t);
+  canvas.style.cursor = 'grab';
+  // house3d: walking, the keys move (WASD / arrows; Q E or ← → turn)
+  const WALK_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+  const onKey = (ev) => {
+    if (!walking || !WALK_KEYS.has(ev.code) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (ev.target?.closest?.('input, textarea, select, [contenteditable]')) return;
+    ev.preventDefault();
+    walker.key(ev.code, ev.type === 'keydown');
     wake();
   };
-  canvas.addEventListener('pointerup', release);
-  canvas.addEventListener('pointercancel', (ev) => {
-    fingers.delete(ev.pointerId);
-    if (!fingers.size) { pinch = null; canvas.style.cursor = 'grab'; }
-    else if (pinch && fingers.size >= 2) startPinch();
-    if (drag) clearTimeout(drag.hold);
-    drag = null;
-  });
-  canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
-  canvas.addEventListener('pointerleave', () => { if (!drag) setHover(null); });
-  // Two fingers on a trackpad move the model. A mouse wheel, which clicks by whole notches,
-  // zooms, and so does ⌘ / Ctrl with either. One burst of scrolling is all one or the other.
-  canvas.addEventListener('wheel', (ev) => {
-    ev.preventDefault();
-    const held = ev.ctrlKey || ev.metaKey;
-    const notch = ev.deltaMode === 1 || (ev.deltaX === 0 && ev.wheelDeltaY !== 0 && ev.wheelDeltaY % 120 === 0);
-    if (ev.timeStamp - wheelAt > 160) wheelMode = notch ? 'zoom' : 'pan';
-    wheelAt = ev.timeStamp;
-    wheelUntil = performance.now() + 200;
-    const unit = ev.deltaMode === 1 ? 16 : 1;
-    if (held || wheelMode === 'zoom') {
-      const m = offCentre(ev.clientX, ev.clientY);
-      zoomTo(rig.zoom * Math.exp(ev.deltaY * unit * (held ? 0.0075 : 0.0015)), spotAt(m), m);
-      return;
-    }
-    const off = floorOffset(ev.deltaX * unit, ev.deltaY * unit, rig.goal.dist);
-    rig.pan.x += off.x;
-    rig.pan.z += off.z;
-    frameGoal();
-    userMoved();
-    wake();
-  }, { passive: false });
-  // A pinch on a trackpad (Safari's and WKWebView's own events; a finger pinch never gets here).
-  canvas.addEventListener('gesturestart', (ev) => {
-    if (fingers.size) return;
-    ev.preventDefault();
-    const m = offCentre(ev.clientX, ev.clientY);
-    magnify = { zoom: rig.zoom, spot: spotAt(m), m };
-  });
-  canvas.addEventListener('gesturechange', (ev) => {
-    if (!magnify) return;
-    ev.preventDefault();
-    zoomTo(magnify.zoom / ev.scale, magnify.spot, magnify.m);
-  });
-  canvas.addEventListener('gestureend', () => { magnify = null; });
-  canvas.style.cursor = 'grab';
-
+  const onBlur = () => { for (const k of WALK_KEYS) walker.key(k, false); };
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('keyup', onKey);
+  window.addEventListener('blur', onBlur);
+  const frameListeners = new Set(); // house3d: run after each drawn frame (floating controls follow the model)
   /* ---------- loop ---------- */
 
   let raf = 0;
   let last = 0;
   let awake = 0;       // frames still owed after the last change
   let running = false;
-  let shadowAz = baseAz; // where the moon was when its shadows were last drawn
+  let sharpDue = false; // the camera stopped: the sharp redraw is owed
+  let disposed = false;
+
+  // house3d: warm-up (three/warmup.js): every floor's shaders compiled and buffers uploaded after
+  // the first frame. asFloor runs fn() with `lv` pretended to be the floor on show (its lighting
+  // layout), then puts back the floor, lights and shadow state as they were.
+  function asFloor(lv, fn) {
+    budget.update(false, true);
+    const real = level;
+    const frames = shadowFrames;
+    const saved = budget.lights.map((l) => [l, l.visible, l.castShadow]);
+    try {
+      level = lv;
+      showLevel({ quiet: true });
+      budget.update(true, true);
+      return fn();
+    } finally {
+      renderer.setRenderTarget(null);
+      level = real;
+      showLevel({ quiet: true });
+      for (const [l, vis, cast] of saved) { l.visible = vis; l.castShadow = cast; }
+      shadowFrames = frames;
+      budget.invalidate();
+    }
+  }
+  const warmup = createWarmUp({
+    renderer, scene, camera, levels: config.levels, level: () => level, sceneTarget: () => post.sceneTarget, asFloor,
+    parts: (lv) => ({ shell: shellOf(lv.id), inside: floors.get(lv.id).inside }),
+    center, span, disposed: () => disposed,
+  });
 
   function wake(frames = 2) {
     awake = Math.max(awake, frames);
-    if (running && !raf) { last = performance.now(); capLast = 0; raf = requestAnimationFrame(frame); }
+    if (running && !raf) { last = performance.now(); frameCap.wake(); raf = requestAnimationFrame(frame); }
   }
 
-  // house3d: frame-rate cap (G.maxFps, 0 = none; Display: "Lock to 60 fps"). On a 120 Hz screen
-  // the stage would otherwise redraw 120 times a second while anything moves; an accumulator
-  // skips refreshes so it averages maxFps on any refresh rate (90 Hz: two of every three).
-  let capAcc = 0;
-  let capLast = 0;
-  function capSkips(now) {
-    if (!(G.maxFps > 0)) return false;
-    const iv = 1000 / G.maxFps;
-    capAcc += capLast ? now - capLast : iv; // first frame after idle: draw at once
-    capLast = now;
-    if (capAcc < iv - 1.5) return true;     // 1.5 ms of slack for vsync jitter
-    capAcc = Math.min(capAcc - iv, iv);     // carry the remainder, never a burst
-    return false;
-  }
-
-  // house3d: dynamic resolution (G.motionPixelRatio). While the camera moves (turn, pan, zoom,
-  // drag) the stage draws at motionPixelRatio so it stays smooth; once it has been still for a
-  // moment it draws again at pixelRatio, as sharp as the screen allows. Lamps fading or fans
-  // spinning with the camera still are drawn sharp. Without motionPixelRatio: always pixelRatio.
-  const STILL_AFTER = 0.08; // seconds of (sub-pixel) stillness before the sharp redraw
-  const STILL_PX = 0.5;     // camera movement per frame, in CSS px, that counts as still
-  const prStill = () => Math.min(window.devicePixelRatio || 1, G.pixelRatio);
-  const prMotion = () => (G.motionPixelRatio > 0 ? Math.min(prStill(), G.motionPixelRatio) : prStill());
+  // house3d: frame-rate cap (G.maxFps) and dynamic resolution (three/pacing.js). While the camera
+  // moves the scene is drawn at dynres.scale() of the canvas resolution, never below
+  // G.motionPixelRatio (null: always sharp); lamps fading or fans spinning with the camera still
+  // are drawn sharp.
+  const frameCap = createFrameCap(() => G.maxFps);
+  const prStill = () => rec.pixelRatio || Math.min(window.devicePixelRatio || 1, G.pixelRatio);
+  const dynMin = () => (rec.pixelRatio || !(G.motionPixelRatio > 0) ? 1 : Math.min(1, G.motionPixelRatio / prStill()));
+  const dynres = createDynRes({ min: dynMin, maxFps: () => G.maxFps });
   let stillFor = STILL_AFTER; // seconds the camera has been still
-  let appliedPR = 0;
-  function applyPixelRatio(pr, force = false, keepPrev = false) {
-    if (!force && pr === appliedPR) return false;
-    appliedPR = pr;
-    renderer.setPixelRatio(pr);
-    renderer.setSize(width, height, false);
-    composer?.setPixelRatio(pr);
-    composer?.setSize(width, height);
-    if (bloom) { renderer.getDrawingBufferSize(bufferSize); bloom.setSize(bufferSize.x, bufferSize.y, keepPrev); }
-    return true;
-  }
 
   function frame(now) {
     raf = 0;
-    if (capSkips(now)) { if (running) raf = requestAnimationFrame(frame); return; }
+    if (frameCap.skips(now)) { if (running) raf = requestAnimationFrame(frame); return; }
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     let active = updateRig(dt);
-    // house3d: dynamic resolution: pick this frame's pixel ratio from how long the camera has been
-    // still (moving less than STILL_PX a frame; a finger on the screen counts as moving).
-    stillFor = (active && rigPx >= STILL_PX) || drag ? 0 : stillFor + dt;
-    const wantPR = stillFor < STILL_AFTER ? prMotion() : prStill();
-    // Sharpening (soft -> sharp) crossfades over G.sharpFade ms (lean glow path only); a new
-    // movement switches back at once.
-    const sharpen = wantPR > appliedPR && appliedPR > 0 && G.sharpFade > 0 && Boolean(bloom) && G.glow && G.glowLite;
-    if (applyPixelRatio(wantPR, false, sharpen)) {
+    stillFor = (active && rigPx >= STILL_PX) || gestures.active ? 0 : stillFor + dt;
+    const moving = stillFor < STILL_AFTER;
+    const scale = moving ? dynres.scale() : 1;
+    if (!moving) dynres.still();
+    if (scale !== renderScale) {
+      // soft -> sharp crossfades over G.sharpFade ms; a new movement switches back at once
+      if (scale > renderScale && G.sharpFade > 0) post.keepForFade(renderScale);
+      const sharpen = scale > renderScale;
+      renderScale = scale;
+      if (sharpen) post.startFade(G.sharpFade);
       active = true; // redraw at the new resolution
-      if (sharpen) bloom.startFade(G.sharpFade);
     }
-    if (bloom?.fading) active = true; // keep drawing until the crossfade is done
-    active = updateWalls(dt) || active;
-    for (const unit of lights.values()) active = unit.update(dt) || active;
-    for (const unit of acs.values()) active = unit.update(dt) || active;
-    active = presence.update(dt) || active;
+    if (post.fading) active = true; // keep drawing until the crossfade / TAA's settle ramp is done
+    let changed = updateWalls(dt);
+    for (const unit of lights.values()) changed = unit.update(dt) || changed;
+    for (const unit of acs.values()) changed = unit.update(dt) || changed;
+    changed = presence.update(dt) || changed;
     for (const m of zoneMeshes.values()) {
       const o = m.material.opacity;
       const g = m.userData.goal;
-      if (Math.abs(o - g) > 0.005) { m.material.opacity = o + (g - o) * (1 - Math.exp(-dt * 8)); active = true; }
-      else if (o !== g) { m.material.opacity = g; active = true; }
+      if (Math.abs(o - g) > 0.005) { m.material.opacity = o + (g - o) * (1 - Math.exp(-dt * 8)); changed = true; }
+      else if (o !== g) { m.material.opacity = g; changed = true; }
     }
-    if (shadowFrames > 0 || (!active && (wallsMoved || Math.abs(rig.az - shadowAz) > 1))) {
-      if (shadowFrames > 0 || wallsMoved) for (const shadow of lampShadows) shadow.needsUpdate = true;
+    sceneChanged = changed;
+    active = changed || active;
+    // Shadow maps are redrawn on request (shadowFrames) and once the outer walls have stopped
+    // moving (the sun and the lamps see the walls that stand).
+    if (shadowFrames > 0 || (!active && wallsMoved)) {
+      for (const shadow of lampShadows) shadow.needsUpdate = true;
       renderer.shadowMap.needsUpdate = true;
       shadowFrames = Math.max(0, shadowFrames - 1);
       wallsMoved = false;
-      shadowAz = rig.az;
       active = true;
     }
+    sharpDue = moving;
     if (active || awake > 0) {
-      draw(dt);
+      const cpu = draw(dt);
+      if (moving && dynMin() < 1) dynres.govern(now, cpu);
       awake = Math.max(0, awake - 1);
       if (hovered && active) onHover({ ...hovered, ...screenAnchor(hovered) });
+      if (active) for (const fn of frameListeners) fn();
+      warmup.start();
     }
     // Keep ticking (without drawing) until the sharp redraw after the camera stops is due.
-    if (running && (active || awake > 0 || appliedPR !== prStill())) raf = requestAnimationFrame(frame);
+    if (running && (active || awake > 0 || sharpDue || renderScale !== 1)) raf = requestAnimationFrame(frame);
   }
 
   function resize() {
@@ -992,14 +871,27 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     if (!r.width || !r.height) return;
     width = r.width;
     height = r.height;
-    applyPixelRatio(stillFor < STILL_AFTER ? prMotion() : prStill(), true);
+    // the canvas and the post targets stay at the sharp resolution; motion only draws less of them
+    renderer.setPixelRatio(prStill());
+    renderer.setSize(width, height, false);
+    renderer.getDrawingBufferSize(bufferSize);
+    post.setSize(bufferSize.x, bufferSize.y);
     camera.aspect = width / height;
-    // Centre the model between header and panel by shifting the projection window.
-    camera.setViewOffset(width, height, 0, -(topInset - bottomInset) / 2, width, height);
+    // Centre the model between header and panel by shifting the projection window (walking: the whole canvas).
+    if (walking) camera.setViewOffset(width, height, 0, 0, width, height);
+    else camera.setViewOffset(width, height, 0, -(topInset - bottomInset) / 2, width, height);
     camera.updateProjectionMatrix();
-    frameGoal();
+    if (!walking) orbit.resized();
+    for (const fn of frameListeners) fn();
     wake(3);
   }
+
+  // house3d: measure() / bench() turn the view: the orbit, or the walk camera while walking.
+  const spinFrom = () => (walking ? walker.yaw : rig.goal.az);
+  const spinTo = (deg) => {
+    if (walking) walker.yaw = deg;
+    else { rig.goal.az = deg; orbit.frame(); }
+  };
 
   const world = {
     lights,
@@ -1011,31 +903,35 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
 
     get level() { return level.id; },
 
-    // Shows another floor of the home (and the ones under it).
-    setLevel(id) {
+    // Shows another floor of the home (and the ones under it). house3d: walking, `how` is 'up' /
+    // 'down' for the stairs (the walk camera glides there); from the floor buttons (no `how`) it
+    // lands at that floor's stairs at once, never sliding through walls.
+    setLevel(id, how = null) {
       const next = levelById.get(id);
       if (!next || next === level) return;
+      const up = next.elevation > level.elevation;
       level = next;
       showLevel();
+      if (walking) {
+        walker.changedLevel(how || (up ? 'up' : 'down'), Boolean(how));
+        wake(4);
+        onLevel(level.id);
+        return;
+      }
       if (rig.focus && levelOf(rig.focus) !== level.id) rig.focus = null;
-      placeMoon(rig.az);
-      frameGoal();
-      userMoved();
+      orbit.stop();
+      daylight.aimMoon(rig.az);
+      orbit.frame();
+      orbit.userMoved();
       wake(4);
       onLevel(level.id);
     },
 
     focus(next) {
+      if (walking) return; // the walk camera stays where it is; the orbit view is restored on leaving
       const on = next && levelOf(next);
       if (on && on !== level.id) world.setLevel(on);
-      rig.focus = next;
-      rig.zoom = next ? 1 : home.zoom;
-      if (next) rig.pan.set(0, 0, 0);
-      else rig.pan.copy(home.pan);
-      rig.goal.az = nearestAz(next?.kind === 'ac' ? acView(acs.get(next.id).cfg) : home.az, rig.goal.az);
-      rig.goal.el = next?.kind === 'ac' ? 30 : home.el;
-      frameGoal();
-      reportView();
+      orbit.focus(next);
       wake();
     },
 
@@ -1054,51 +950,42 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     },
 
     // house3d: change graphics live (Display panel). Returns true if a reload is needed
-    // (antialias, batch: both fixed when the stage is built).
+    // (batch, fastShaders, lightCull: fixed when the stage is built).
     setGraphics(patch) {
       const batchWas = G.batch;
       Object.assign(G, patch);
-      if ('pixelRatio' in patch || 'motionPixelRatio' in patch) resize();
-      if (('glow' in patch || 'glowLite' in patch) && G.glow) { if (G.glowLite) ensureBloom(); else ensureComposer(); }
-      if ('glowSamples' in patch && bloom) { bloom.dispose(); bloom = null; }
-      // the lean glow never needs UnrealBloom's buffers (tens of MB of GPU memory): free them
-      if (G.glowLite && composer) { composer.dispose(); target?.dispose(); composer = null; target = null; }
-      if ('shadowMix' in patch && G.shadowMix !== false) sun.castShadow = G.sunShadows;
-      if ('lampShadows' in patch || 'lampShadowCap' in patch || 'lightBudget' in patch || 'shadowMix' in patch) {
-        litKey = '';
-        assignShadows();
+      const newPost = 'msaa' in patch || 'fxaa' in patch || 'taa' in patch;
+      if (newPost) { post.dispose(); post = makePost(); }
+      if ('pixelRatio' in patch || 'motionPixelRatio' in patch || newPost) resize();
+      if ('lampShadows' in patch || 'lampShadowCap' in patch || 'lightSlots' in patch || 'shadowMix' in patch) {
+        budget.reassignShadows();
         for (const sh of lampShadows) sh.needsUpdate = true;
       }
-      if ('sunShadows' in patch) sun.castShadow = G.sunShadows;
-      if ('sunDetail' in patch) {
-        sun.shadow.mapSize.setScalar(G.sunDetail);
-        sun.shadow.map?.dispose();
-        sun.shadow.map = null;
-      }
-      if ('windowLight' in patch) for (const { beam } of windowBeams) beam.visible = G.windowLight;
+      daylight.setGraphics(patch);
+      budget.invalidate(); // windowLight, lightSlots: choose the lights again
       shadowFrames = 3;
       renderer.shadowMap.needsUpdate = true;
       wake(4);
-      return ('antialias' in patch && patch.antialias !== renderer.getContextAttributes()?.antialias)
-        || ('batch' in patch && Boolean(patch.batch) !== Boolean(batchWas))
+      return ('batch' in patch && Boolean(patch.batch) !== Boolean(batchWas))
         || ('fastShaders' in patch && Boolean(patch.fastShaders) !== shadersAtBoot.oneTapLampShadows)
         || ('lightCull' in patch && Boolean(patch.lightCull) !== shadersAtBoot.lightCull);
     },
-    get graphics() { return { ...G, drawnPixelRatio: renderer.getPixelRatio(), size: [Math.round(width), Math.round(height)], fault: glFault }; },
+    get graphics() {
+      return { ...G, drawnPixelRatio: Math.round(prStill() * renderScale * 100) / 100, motionScale: dynres.scale(), size: [Math.round(width), Math.round(height)], fault: glFault, warmup: { ...warmup.stats } };
+    },
 
     // Frames per second while the camera turns for `seconds` (the stage only draws while moving).
     measure(seconds = 3) {
       return new Promise((resolve) => {
-        const az0 = rig.goal.az;
+        const az0 = spinFrom();
         let frames = 0;
         const t0 = performance.now();
         const step = (now) => {
           frames++;
-          rig.goal.az = az0 + ((now - t0) / 1000) * 40;
-          frameGoal();
+          spinTo(az0 + ((now - t0) / 1000) * 40);
           wake(2);
           if (now - t0 < seconds * 1000) requestAnimationFrame(step);
-          else { rig.goal.az = az0; frameGoal(); wake(3); resolve(Math.round((frames / (now - t0)) * 10000) / 10); }
+          else { spinTo(az0); wake(3); resolve(Math.round((frames / (now - t0)) * 10000) / 10); }
         };
         requestAnimationFrame(step);
       });
@@ -1108,7 +995,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     // intervals (median/p90/p99 ms), the CPU time of each draw and what one frame draws.
     bench(seconds = 4) {
       return new Promise((resolve) => {
-        const az0 = rig.goal.az;
+        const az0 = spinFrom();
         const iv = [];
         let last = 0;
         benchCpu = [];
@@ -1122,8 +1009,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
         const step = (now) => {
           if (last) iv.push(now - last);
           last = now;
-          rig.goal.az = az0 + ((now - t0) / 1000) * 40;
-          frameGoal();
+          spinTo(az0 + ((now - t0) / 1000) * 40);
           wake(2);
           if (now - t0 < seconds * 1000) { requestAnimationFrame(step); return; }
           const cpu = benchCpu;
@@ -1131,8 +1017,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
           const gaps = drawnAt.slice(1).map((t, i) => t - drawnAt[i]);
           benchCpu = null;
           renderer.info.autoReset = true;
-          rig.goal.az = az0;
-          frameGoal();
+          spinTo(az0);
           wake(3);
           resolve({
             // frames actually drawn (a maxFps cap skips refreshes), and the time between them
@@ -1141,9 +1026,9 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
             maxFps: G.maxFps || 0,
             cpuMed: q(cpu, 0.5), cpuP90: q(cpu, 0.9),
             calls: benchInfo.calls, tris: benchInfo.tris, programs: renderer.info.programs?.length,
-            lights: localLights?.filter((l) => l.visible && shownInScene(l)).length ?? null,
+            lights: budget.shadedCount(),
             fastShaders: { ...fastShaderState },
-            renderPixelRatio: appliedPR, // what the frames above were drawn at (motion ratio while turning)
+            renderPixelRatio: Math.round(prStill() * renderScale * 100) / 100, // what the frames above were drawn at (dynamic resolution while turning)
             graphics: world.graphics,
           });
         };
@@ -1151,11 +1036,17 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
       });
     },
 
+    // house3d: the night look, 'soft' | 'bright' (Display sheet; prefs.js keeps it per device)
+    setNightLook(name) {
+      daylight.setLook(name);
+      wake(3);
+    },
+
     // house3d: Home Assistant's sun.sun ({ azimuth, elevation } in degrees), or null.
     setSun(s) {
-      sunState = s && Number.isFinite(s.azimuth) && Number.isFinite(s.elevation) ? s : null;
-      placeSun();
-      shadowFrames = 2;
+      daylight.setSun(s);
+      budget.invalidate(); // daylight on or off: choose the lights again
+      renderer.shadowMap.needsUpdate = true; // the sun's map only (the lamps' maps update on request)
       wake(3);
     },
 
@@ -1185,18 +1076,79 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
       return true;
     },
 
-    // Back to the plan's own view, of whatever is in focus.
+    // house3d: the walk mode. Steps into the floor on show at (x, z), or else into the room in view
+    // (the one framed, or the one at the middle of the view).
+    enterWalk({ x = null, z = null } = {}) {
+      if (walking) return;
+      orbit.stop();
+      if (x == null || z == null) {
+        const parts = config.roomParts.filter((p) => p.level === level.id && (p.floor !== 'none' || p.outdoor) && !p.floorY && !p.outdoor);
+        const t = rig.goal.target;
+        const dist = (p) => Math.hypot(clamp(t.x, p.x, p.x + p.w) - t.x, clamp(t.z, p.z, p.z + p.d) - t.z);
+        const focus = rig.focus?.kind === 'room' ? rig.focus.id : null;
+        const room = (focus && parts.find((p) => p.id === focus)) || [...parts].sort((a, b) => dist(a) - dist(b))[0];
+        if (!room) return;
+        const part = parts.filter((p) => p.id === room.id).sort((a, b) => b.w * b.d - a.w * a.d)[0];
+        x = part.x + part.w / 2;
+        z = part.z + part.d / 2;
+      }
+      walking = {
+        level: level.id, focus: rig.focus, zoom: rig.zoom, pan: rig.pan.clone(), az: rig.goal.az, el: rig.goal.el,
+        fov: camera.fov, near: camera.near,
+      };
+      setHover(null);
+      showLevel();
+      walker.enter(x, z, rig.az);
+      resize();
+      onWalk(true);
+      wake(4);
+    },
+    // Back to the orbit view the walk started from (its floor too).
+    exitWalk() {
+      if (!walking) return;
+      const s = walking;
+      walker.exit();
+      walking = null;
+      camera.fov = s.fov;
+      camera.near = s.near;
+      const back = level.id !== s.level;
+      level = levelById.get(s.level);
+      showLevel();
+      rig.focus = s.focus;
+      rig.zoom = s.zoom;
+      rig.pan.copy(s.pan);
+      rig.goal.az = s.az;
+      rig.goal.el = s.el;
+      resize(); // the projection window and the framing
+      // pull back out of the house from where the walk was
+      rig.az = s.az;
+      rig.el = s.el;
+      rig.target.copy(rig.goal.target);
+      rig.dist = rig.goal.dist * 0.45;
+      if (back) onLevel(level.id);
+      onWalk(false);
+      wake(4);
+    },
+    get walking() { return Boolean(walking); },
+    // house3d: where a device is on the canvas (CSS px), for controls that float beside it.
+    anchorOf(t) {
+      const unit = unitOf(t);
+      if (!unit) return null;
+      unit.anchor(v);
+      const shown = shownUnit(unit) && seesUnit(unit);
+      v.project(camera);
+      return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height, behind: v.z > 1,
+        hidden: !shown || v.z > 1 || Math.abs(v.x) > 1.02 || Math.abs(v.y) > 1.02 };
+    },
+    /** house3d: `fn` runs after every frame drawn while something moves, and after a resize. Returns its remover. */
+    onFrame(fn) { frameListeners.add(fn); return () => frameListeners.delete(fn); },
+    // house3d: shows a curtain at `value` (0..1 open) before the position is sent.
+    previewCover,
+
+    // Back to the plan's own view (turned for a portrait screen), of whatever is in focus.
     resetView() {
-      home.az = baseAz;
-      home.el = baseEl;
-      home.zoom = 1;
-      home.pan.set(0, 0, 0);
-      rig.zoom = 1;
-      rig.pan.set(0, 0, 0);
-      rig.goal.az = nearestAz(rig.focus?.kind === 'ac' ? acView(acs.get(rig.focus.id).cfg) : baseAz, rig.goal.az);
-      rig.goal.el = rig.focus?.kind === 'ac' ? 30 : baseEl;
-      frameGoal();
-      reportView();
+      if (walking) return;
+      orbit.reset();
       wake();
     },
 
@@ -1206,11 +1158,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
       for (const unit of lights.values()) { unit.level = 0; unit.write(); }
       for (const unit of acs.values()) unit.power = 0;
       syncAll({ stagger: true });
-      frameGoal();
-      rig.az = rig.goal.az - 16;
-      rig.el = rig.goal.el + 9;
-      rig.dist = rig.goal.dist * 1.28;
-      rig.target.copy(rig.goal.target);
+      orbit.intro();
       wake(4);
     },
 
@@ -1223,11 +1171,17 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     dispose() {
       unsubscribe();
       running = false;
+      disposed = true;
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKey);
+      window.removeEventListener('blur', onBlur);
+      gestures.dispose();
+      clearFloorTap();
+      frameListeners.clear();
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
-      composer?.dispose();
-      target?.dispose();
-      bloom?.dispose();
+      post.dispose();
+      roomLight.dispose();
       for (const b of batches) b.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
@@ -1259,6 +1213,29 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
   syncAll({ instant: true });
   resize();
   updateRig(0, true);
+  // house3d: "?record" (the tour video recorder, tools/tour): the camera rig and a forced redraw,
+  // so a script can place the camera exactly each frame and capture the canvas right after drawing
+  if (new URLSearchParams(location.search).has('record')) {
+    window.__houseRec = {
+      rig, camera, scene, THREE, rec, orbit, renderer,
+      // house3d: what a tap at canvas point (x, y) would pick: [one target], the chooser's list, or []
+      pickAt(x, y, type = 'touch') {
+        const r = picker.resolve(x, y, type);
+        return r.target ? [r.target] : r.many || [];
+      },
+      // shadows: redraw the shadow maps too (the moon follows the camera; lamps when they change)
+      draw(dt = 0, { shadows = true, lampShadows: lamps = false } = {}) {
+        if (shadows) renderer.shadowMap.needsUpdate = true;
+        if (lamps) for (const s of lampShadows) s.needsUpdate = true;
+        drawFrame(dt);
+      },
+      place(az, el, dist, target) {
+        Object.assign(rig, { az, el, dist }); rig.target.set(...target);
+        Object.assign(rig.goal, { az, el, dist }); rig.goal.target.set(...target);
+        updateRig(0, true);
+      },
+    };
+  }
   return world;
 }
 

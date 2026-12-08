@@ -25,6 +25,7 @@ html, body {
   height: 100%;
   margin: 0;
   overflow: hidden;
+  overscroll-behavior: none; /* house3d: no swipe-to-go-back from a horizontal overscroll */
   font-family: -apple-system, 'SF Pro Text', 'Inter', system-ui, sans-serif;
   color: var(--text);
   -webkit-font-smoothing: antialiased;
@@ -307,13 +308,23 @@ html.native .card { width: auto; height: auto; box-shadow:
 }
 .room .count.zero { transform: scale(0); opacity: 0; min-width: 0; width: 0; padding: 0; margin-left: -7px; }
 
+/* house3d: the foot of the stage (the dock): the room card, the room bar (model-first layout)
+   and the floor buttons of a home on several floors, stacked and centred above the panel. */
+.dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 44px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.dock > * { pointer-events: auto; }
 /* Floors of a home on several: a row of buttons under the model, the panel just below it. */
 .floors {
-  position: absolute;
-  bottom: 44px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 4;
   max-width: calc(100% - 28px);
   display: flex;
   gap: 3px;
@@ -420,6 +431,11 @@ html.native .card { width: auto; height: auto; box-shadow:
 .devices::-webkit-scrollbar { display: none; }
 
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 2px; }
+/* house3d: the whole home's cards on several floors: one grid per floor, the floor on show first
+   (ui/panel.js layoutTiles); the gap matches the old row gap + level label margin */
+.devices > .grid.by-floor { display: flex; flex-direction: column; gap: 22px; }
+.grid.level-block { padding-top: 0; }
+.grid.level-block.current { order: -1; }
 
 .group-label {
   grid-column: 1 / -1;
@@ -540,12 +556,14 @@ html.native .card { width: auto; height: auto; box-shadow:
 .panel-toast {
   position: absolute; left: 16px; right: 16px; bottom: 16px; z-index: 30;
   padding: 11px 14px; border-radius: 16px;
-  font-size: 12.5px; font-weight: 600; line-height: 1.4; color: #ffd9d2;
-  background: rgba(60, 20, 22, 0.92); border: 1px solid rgba(255, 120, 110, 0.5);
+  font-size: 12.5px; font-weight: 600; line-height: 1.4; color: var(--text);
+  background: rgba(22, 28, 44, 0.94); border: 1px solid rgba(255, 255, 255, 0.16);
   backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
   opacity: 0; transform: translateY(12px); pointer-events: none;
   transition: opacity 220ms, transform 360ms var(--ease);
 }
+/* house3d: a device or a service refused: red */
+.panel-toast.error { color: #ffd9d2; background: rgba(60, 20, 22, 0.94); border-color: rgba(255, 120, 110, 0.5); }
 .panel-toast.show { opacity: 1; transform: none; }
 .panel-toast.ai {
   display: flex; align-items: center; gap: 9px; color: #eef0ff;
@@ -568,11 +586,13 @@ html.native .card { width: auto; height: auto; box-shadow:
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2) inset;
 }
 .ai-badge::before {
-  /* The halo breathes by fading a layer of its own; nothing is repainted per frame. */
+  /* The halo breathes by fading a layer of its own; nothing is repainted per frame. It breathes
+     three times and then rests: an endless animation keeps the compositor (and the GPU) awake
+     at 60 fps for as long as the panel is open, which an idle dashboard must not. */
   content: ''; position: absolute; inset: -5px; z-index: -1; border-radius: inherit;
   background: radial-gradient(closest-side, rgba(124, 92, 255, 0.75), rgba(124, 92, 255, 0));
-  animation: ai-glow 3.2s ease-in-out infinite;
-  will-change: opacity;
+  opacity: 0.35;
+  animation: ai-glow 3.2s ease-in-out 3;
 }
 .ai-badge[hidden] { display: none; }
 @keyframes ai-glow { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
@@ -854,8 +874,8 @@ html.ios .menu button:active { background: rgba(255, 255, 255, 0.1); color: var(
 html.ios .panel-toast { bottom: calc(var(--safe-bottom) + 14px); font-size: 13.5px; }
 html.ios .tooltip { display: none; }
 html.ios .floor { height: 34px; font-size: 13px; padding: 0 13px; }
-html.ios.split .floors, html.ios.split .view-reset { bottom: calc(var(--safe-bottom) + 16px); }
-html.ios.table .floors, html.ios.table .view-reset { bottom: 12px; }
+html.ios.split .dock, html.ios.split .view-reset { bottom: calc(var(--safe-bottom) + 16px); }
+html.ios.table .dock, html.ios.table .view-reset { bottom: 12px; }
 html.ios .fatal { margin: calc(env(safe-area-inset-top, 0px) + 20px) 16px 0; width: auto; }
 
 /* ---------- iPhone Duo and other wide screens ---------- */
@@ -962,18 +982,38 @@ html.ios .card.relayout .panel:not(.hidden), html.ios .card.relayout .sheet:not(
 .media-select { background: rgba(255,255,255,.06); color: #fff; border: 1px solid rgba(255,255,255,.12); border-radius: 12px; padding: 9px 10px; font: inherit; font-size: 14px; }
 .media-select option { background: #161c2a; }
 
-/* house3d: "which one?" ring around a touch that is near several devices */
+/* house3d: "which one?": a list beside a touch near several devices, nearest first, with a line
+   from each row to its device (ui/panel.js choose) */
 .ring { position: absolute; inset: 0; z-index: 40; background: rgba(5,8,14,.25); }
 .ring.hidden { display: none; }
-.ring-dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid rgba(255,255,255,.8); }
-.ring-item { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 4px;
-  background: none; border: none; color: #fff; font: inherit; cursor: pointer; animation: ring-in .16s ease-out; }
-.ring-icon { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; background: #1b2232;
-  border: 1px solid rgba(255,255,255,.18); box-shadow: 0 6px 18px rgba(0,0,0,.45); }
-.ring-item.on .ring-icon { background: #ffb46b; color: #1a1206; border-color: #ffd2a3; }
-.ring-item:hover .ring-icon { border-color: #7fb0ff; }
-.ring-name { font-size: 11px; padding: 2px 6px; border-radius: 6px; background: rgba(10,14,24,.8); white-space: nowrap; }
-@keyframes ring-in { from { opacity: 0; transform: translate(-50%, -50%) scale(.6); } }
+.ring-dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid rgba(255,255,255,.8); pointer-events: none; }
+.chooser-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.chooser-lines line { stroke: rgba(255,255,255,.45); stroke-width: 1.2; }
+.chooser-lines circle { fill: none; stroke: #ffffff; stroke-width: 1.6; }
+.chooser { position: absolute; display: flex; flex-direction: column; gap: 2px; padding: 5px; min-width: 168px; max-width: 240px;
+  border-radius: 16px; background: rgba(16, 21, 36, 0.9); border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  animation: chooser-in .14s ease-out; transform-origin: left top; }
+.choice { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 10px 5px 6px; border: none; border-radius: 11px;
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.choice:hover, .choice.active { background: rgba(127, 176, 255, .18); }
+.choice-icon { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: #1b2232;
+  border: 1px solid rgba(255,255,255,.16); }
+.choice.on .choice-icon { background: #ffb46b; color: #1a1206; border-color: #ffd2a3; }
+.choice-text { display: flex; flex-direction: column; min-width: 0; }
+.choice-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.choice-state { font-size: 12px; color: rgba(255,255,255,.6); }
+@keyframes chooser-in { from { opacity: 0; transform: scale(.92); } }
+
+/* house3d: touch-down rings (ui/touchfx.js): the device a finger is on, or each it may mean */
+.touchfx { position: fixed; inset: 0; z-index: 25; pointer-events: none; }
+.touchfx-ring { position: absolute; transform: translate(-50%, -50%) scale(.85); border-radius: 50%;
+  border: 1.5px solid rgba(255,255,255,.5); background: rgba(255,255,255,.06); opacity: 0;
+  transition: opacity .08s linear, transform .12s var(--ease); }
+.touchfx-ring.chosen { border-color: rgba(255,255,255,.9); background: rgba(127,176,255,.16); }
+.touchfx.in .touchfx-ring { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.touchfx.done .touchfx-ring { opacity: 0; transform: translate(-50%, -50%) scale(1.25); transition-duration: .3s; }
+.touchfx.out .touchfx-ring { opacity: 0; transition-duration: .15s; }
 
 /* house3d: TV remote */
 .remote { display: grid; gap: 12px; justify-items: center; margin: 6px 0 4px; }
@@ -1057,12 +1097,14 @@ html.ios .disp-toggle.follow { margin-top: 22px; }
 html.lowpower *, html.lowpower *::before, html.lowpower *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 html.lowpower .tooltip { background: rgba(16, 21, 36, 0.96); }
 html.lowpower .scene { background: rgba(30, 35, 48, 0.95); }
-html.lowpower .floors, html.lowpower .view-reset { background: rgba(16, 21, 36, 0.92); }
-html.lowpower .panel-toast:not(.ai) { background: rgba(60, 20, 22, 0.97); }
+html.lowpower .floors, html.lowpower .view-reset, html.lowpower .room-chip, html.lowpower .here-hint { background: rgba(16, 21, 36, 0.92); }
+html.lowpower .room-card, html.lowpower .coach, html.lowpower .conn-banner { background: rgba(16, 21, 36, 0.98); }
+html.lowpower .panel-toast:not(.ai) { background: rgba(22, 28, 44, 0.98); }
+html.lowpower .panel-toast.error { background: rgba(60, 20, 22, 0.97); }
 html.lowpower .menu { background: rgba(15, 21, 38, 0.98); }
 html.lowpower .confirm { background: rgba(5, 8, 14, 0.78); }
-html.lowpower :is(.top, .tooltip, .floors, .view-reset, .panel-toast, .menu, .confirm, .sheet-head, .scenes, .groups, .ring-icon),
-html.lowpower :is(.top, .tooltip, .floors, .view-reset, .panel-toast, .menu, .confirm, .sheet-head, .scenes, .groups) :is(*, *::before, *::after) {
+html.lowpower :is(.top, .tooltip, .floors, .view-reset, .panel-toast, .menu, .confirm, .sheet-head, .scenes, .groups, .chooser, .room-card, .room-chip, .coach),
+html.lowpower :is(.top, .tooltip, .floors, .view-reset, .panel-toast, .menu, .confirm, .sheet-head, .scenes, .groups, .room-card, .room-chip, .coach) :is(*, *::before, *::after) {
   box-shadow: none !important; text-shadow: none !important; filter: none !important;
 }
 
@@ -1123,3 +1165,221 @@ html.lowpower :is(.top, .tooltip, .floors, .view-reset, .panel-toast, .menu, .co
 .remote-body .remote-keys .round { width: 50px; height: 50px; }
 .remote-body .vol-pill .vol-key { width: 48px; height: 48px; }
 .remote-body .dpad-ring { background: rgba(255,255,255,.06); }
+
+/* ---------- house3d: model-first layout (phones and tablets) ---------- */
+/* The 3D view takes the screen; the cards wait behind the list button (.card.model-view goes
+   away while it is open), and a device sheet brings back the usual stacked / split layout. */
+html.model .top .extra { display: none; }
+.card.model-view:not(.detail) .stage { inset: 0; width: auto; height: auto; }
+.card.model-view:not(.detail) .stage canvas { -webkit-mask-image: none; mask-image: none; }
+.card.model-view:not(.detail) .panel { display: none; }
+.card.model-view:not(.detail) .dock,
+.card.model-view:not(.detail) .view-reset { bottom: calc(var(--safe-bottom, 0px) + 16px); }
+/* house3d: toasts sit under the header, clear of the room bar and its card in thumb reach */
+.card.model-view:not(.detail) .panel-toast { top: calc(var(--safe-top, 0px) + 64px); bottom: auto; transform: translateY(-12px); }
+.card.model-view:not(.detail) .panel-toast.show { transform: none; }
+.card.model-view.disconnected:not(.detail) .panel-toast { top: calc(var(--safe-top, 0px) + 112px); }
+.round.list-btn.on { background: var(--accent); color: #fff; border-color: rgba(255, 255, 255, 0.28); }
+
+/* ---------- house3d: walk mode ---------- */
+.walk-bar { position: absolute; left: 14px; top: calc(var(--safe-top, 0px) + 68px); z-index: 4; display: flex; align-items: center; gap: 8px; }
+.walk-pill { display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 15px 0 13px; border-radius: 999px;
+  font-size: 13.5px; font-weight: 650; color: var(--text); background: rgba(16, 21, 36, 0.62); border: 1px solid var(--line);
+  backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  transition: transform 260ms var(--spring), background 200ms; }
+.walk-pill:active { transform: scale(0.95); }
+@media (hover: hover) { .walk-pill:hover { background: rgba(38, 46, 70, 0.8); } }
+.walk-room { padding: 7px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--muted);
+  background: rgba(16, 21, 36, 0.55); border: 1px solid var(--line); }
+.walk-room:empty, .card:not(.walking) :is(.walk-exit, .walk-room), .card.walking .walk-enter { display: none; }
+.card.detail .walk-bar { display: none; }
+.card.walking .view-reset { display: none; }
+
+/* ---------- house3d: controls floating beside a device (ui/mini.js) ---------- */
+.mini { position: absolute; left: 0; top: 0; z-index: 30; min-width: 156px; max-width: 228px; padding: 12px 12px 10px;
+  display: flex; flex-direction: column; gap: 10px; border-radius: 22px; color: var(--text);
+  background: rgba(16, 21, 36, 0.86); border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  touch-action: none; user-select: none; -webkit-user-select: none; will-change: transform; }
+.mini.hidden, .mini-pin.hidden { display: none; }
+.mini.pop { animation: mini-in 200ms var(--ease); }
+@keyframes mini-in { from { opacity: 0; scale: 0.9; } }
+.mini-pin { position: absolute; left: 0; top: 0; z-index: 29; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+  border: 2px solid #fff; box-shadow: 0 0 0 3px rgba(90, 160, 255, 0.5), 0 0 14px rgba(90, 160, 255, 0.85); pointer-events: none; }
+.mini-close { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--muted); background: rgba(255, 255, 255, 0.07); }
+.mini-head { padding-right: 30px; }
+.mini-name { font-size: 14px; font-weight: 650; line-height: 1.25; }
+.mini-sub { margin-top: 2px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mini-pills { display: flex; gap: 10px; justify-content: center; }
+.mini-col { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.mini-pill { --v: 0; position: relative; width: 60px; height: 150px; border-radius: 20px; overflow: hidden; cursor: ns-resize; touch-action: none;
+  background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.13); }
+.mini-fill { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--v) * 100%); background: var(--g); }
+.mini-pill:not(.dragging) .mini-fill { transition: height 220ms var(--ease); }
+.mini-pill.dragging { box-shadow: 0 0 0 2px rgba(120, 175, 255, 0.85); }
+.mini-val { position: absolute; left: 0; right: 0; bottom: 9px; text-align: center; font-size: 13px; font-weight: 700; color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65); font-variant-numeric: tabular-nums; }
+.mini-label { font-size: 11.5px; color: var(--muted); }
+.mini-foot { display: flex; justify-content: space-between; gap: 8px; }
+.mini-btn { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--text);
+  background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.13); }
+.mini-btn.power.on { background: linear-gradient(180deg, #5aa2ff, #2f7bf2); border-color: rgba(255, 255, 255, 0.28); color: #fff; }
+.mini.ac .mini-btn.power.on { background: var(--mc); color: #15100a; }
+.mini-chips { display: flex; gap: 6px; }
+.mini-chip { flex: 1; height: 38px; padding: 0 9px; border-radius: 13px; font-size: 13px; font-weight: 600; white-space: nowrap;
+  background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.13); }
+.mini-btn:active, .mini-chip:active, .mini-mode:active { transform: scale(0.93); }
+.mini-modes { display: flex; gap: 6px; }
+.mini-mode { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 4px 6px; border-radius: 13px;
+  font-size: 12px; color: var(--muted); background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); }
+.mini-mode.on { color: #fff; background: color-mix(in srgb, var(--mc) 26%, transparent); border-color: var(--mc); }
+.mini-mode.on .icon { color: var(--mc); }
+.mini-temp { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mini-temp-val { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--mc, #fff); }
+.mini-temp-val.off { opacity: 0.45; }
+.mini-note { font-size: 11.5px; color: var(--faint); }
+html.lowpower .mini { background: rgba(16, 21, 36, 0.97); box-shadow: none; }
+html.lowpower :is(.walk-pill, .walk-room) { background: rgba(16, 21, 36, 0.92); }
+/* walking, the mood tint would colour the ceilings */
+.card.walking .tint { opacity: 0.2; }
+
+/* ---------- house3d: everyday use (room bar, "you are here", connection banner, hints) ---------- */
+/* Dynamic Type: in the iOS app the root size follows the system text size, and the controls added
+   for everyday use (room bar, room card, floating controls, chooser, hints) size their text in rem. */
+@supports (font: -apple-system-body) {
+  html.ios { font: -apple-system-body; }
+}
+:root { --ui-text: clamp(13px, 0.82rem, 19px); }
+
+/* the room bar: one chip per room of the floor on show, in thumb reach */
+.room-strip { width: fit-content; max-width: 100%; display: flex; gap: 6px; padding: 2px 12px; overflow-x: auto;
+  scrollbar-width: none; overscroll-behavior-x: contain; scroll-padding: 0 12px; }
+.room-strip::-webkit-scrollbar { display: none; }
+.room-strip[hidden], .card:not(.model-view) .room-strip, .card.walking .room-strip, .card.walking .room-card { display: none; }
+.room-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 42px; padding: 0 14px; border-radius: 999px;
+  font-size: var(--ui-text); font-weight: 600; color: rgba(236, 241, 252, 0.86); white-space: nowrap;
+  background: rgba(16, 21, 36, 0.62); border: 1px solid var(--line);
+  backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  transition: background 200ms, color 200ms, border-color 200ms, transform 260ms var(--spring); }
+.room-chip:active { transform: scale(0.95); }
+.room-chip.lit { color: var(--text); }
+.room-chip.active { color: #fff; background: rgba(61, 139, 255, 0.85); border-color: rgba(255, 255, 255, 0.3); }
+.rc-n { min-width: 1.5em; height: 1.5em; padding: 0 0.4em; border-radius: 0.75em; display: inline-grid; place-items: center;
+  font-size: 0.85em; font-weight: 700; color: #2a1a05; background: var(--warm); box-shadow: 0 0 10px -2px var(--warm); }
+.rc-cov { display: inline-grid; place-items: center; color: #a9c8ff; }
+.room-chip.active .rc-cov { color: #fff; }
+.rc-ac { width: 8px; height: 8px; border-radius: 50%; }
+.rc-here { display: none; color: #7fd4ff; }
+.room-chip.here { border-color: rgba(127, 212, 255, 0.75); }
+.room-chip.here .rc-here { display: inline-grid; }
+.rc-n[hidden], .rc-cov[hidden], .rc-ac[hidden] { display: none; }
+
+/* "you are here · 客厅" for a moment when the panel opens on the floor someone is on */
+.here-hint { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
+  font-size: var(--ui-text); font-weight: 600; color: #dff4ff; background: rgba(20, 60, 86, 0.82); border: 1px solid rgba(127, 212, 255, 0.5);
+  pointer-events: none; }
+.here-hint[hidden] { display: none; }
+.here-hint.show { animation: here-in 4.2s var(--ease) both; }
+@keyframes here-in { 0% { opacity: 0; transform: translateY(6px); } 8%, 82% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+
+/* the room card: a room's lights, curtains, ACs and scenes together */
+.room-card { width: min(440px, calc(100% - 24px)); display: flex; flex-direction: column; gap: 10px; padding: 14px 14px 12px;
+  border-radius: 24px; font-size: var(--ui-text); color: var(--text);
+  background: rgba(16, 21, 36, 0.9); border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5); backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4); }
+.room-card[hidden], .room-card [hidden] { display: none; }
+.room-card.pop { animation: rcard-in 240ms var(--ease); }
+@keyframes rcard-in { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
+.rcard-head { display: flex; align-items: flex-start; gap: 10px; }
+.rcard-title { flex: 1; min-width: 0; }
+.rcard-name { font-size: 1.2em; font-weight: 700; }
+.rcard-sub { margin-top: 2px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rcard-status { margin-top: 2px; font-weight: 600; }
+.rcard-status:empty { display: none; }
+.rcard-status.pending { color: #9cc4ff; }
+.rcard-status.failed { color: #ffb4a8; }
+.rcard-close { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); background: rgba(255, 255, 255, 0.08); }
+.rcard-close::after { content: ''; position: absolute; inset: -6px; }
+.rcard-close { position: relative; }
+.rcard-row { display: flex; align-items: center; gap: 10px; }
+.rcard-power { flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 16px; border-radius: 16px;
+  font-weight: 650; color: var(--text); background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.13); }
+.rcard-power[aria-disabled="true"] { color: var(--muted); opacity: 0.6; }
+.rcard-power:active, .rcard-step:active, .rcard-acpower:active { transform: scale(0.95); }
+.rcard-dim { flex: 1; min-width: 0; }
+.rcard-dim .slider-track, .rcard-dim .slider-thumb { height: 48px; border-radius: 16px; }
+.rcard-dim .slider-thumb { width: 48px; left: calc(var(--p) * (100% - 48px)); }
+.rcard-dim .slider-fill { width: calc(var(--p) * (100% - 48px) + 48px); border-radius: 16px; }
+.rcard-dim .slider.off { opacity: 0.45; }
+.rcard-ico { flex: none; width: 32px; display: grid; place-items: center; color: var(--muted); }
+.rcard-label { flex: 1; min-width: 0; color: rgba(236, 241, 252, 0.86); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rcard-covers .pill, .rcard-acts .pill, .rcard-scenes .pill { height: 40px; padding: 0 14px; font-size: var(--ui-text); display: inline-flex; align-items: center; gap: 6px; }
+.rcard-step { flex: none; width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; background: rgba(255, 255, 255, 0.08); }
+.rcard-temp { min-width: 2.6em; text-align: center; font-size: 1.15em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rcard-ac.on .rcard-temp { color: var(--mc); }
+.rcard-acpower { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.08); color: var(--muted); }
+.rcard-acpower.on { background: var(--mc); color: #15100a; }
+.rcard-acs { display: flex; flex-direction: column; gap: 8px; }
+.rcard-acs:empty { display: none; }
+.rcard-scenes { display: flex; flex-wrap: wrap; gap: 6px; }
+.rcard-acts { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* the link to Home Assistant is down */
+.conn-banner { position: absolute; left: 12px; right: 12px; top: calc(var(--safe-top, 0px) + 60px); z-index: 31; display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px; border-radius: 14px; font-size: var(--ui-text); font-weight: 600; color: #ffe1b8;
+  background: rgba(74, 46, 12, 0.94); border: 1px solid rgba(255, 190, 110, 0.55); }
+.conn-banner[hidden] { display: none; }
+.conn-banner .icon { flex: none; animation: conn-pulse 1.6s ease-in-out infinite; }
+@keyframes conn-pulse { 50% { opacity: 0.35; } }
+.card.disconnected .home-sub .live { background: #ffb347 !important; box-shadow: 0 0 8px #ffb347 !important; }
+
+/* a device's command: sending / not done / offline (store.status) */
+.mini:focus, .room-card:focus { outline: none; }
+.mini-status { margin-top: 3px; font-size: 12px; font-weight: 600; }
+.mini-status:empty { display: none; }
+.mini-status.pending { color: #9cc4ff; }
+.mini-status.failed, .mini-status.offline { color: #ffb4a8; }
+.mini.pending .mini-btn.power { animation: pending-ring 1.1s ease-in-out infinite; }
+.mini.failed { border-color: rgba(255, 120, 110, 0.6); }
+@keyframes pending-ring { 50% { box-shadow: 0 0 0 4px rgba(120, 175, 255, 0.45); } }
+.tile.pending .tile-sub { color: #9cc4ff; }
+.tile.failed { border-color: rgba(255, 120, 110, 0.55); }
+.tile.failed .tile-sub { color: #ffb4a8; }
+
+/* text that grows with the system size */
+.mini, .chooser { font-size: var(--ui-text); }
+.mini-name, .choice-name { font-size: 1.05em; }
+.mini-sub, .choice-state { font-size: 0.92em; }
+
+/* first-run hints: one small card at a time above the room bar */
+.coach { position: absolute; left: 50%; bottom: calc(var(--safe-bottom, 0px) + 128px); z-index: 32; width: min(380px, calc(100% - 28px));
+  transform: translateX(-50%); display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; padding: 14px 14px 10px;
+  border-radius: 20px; font-size: var(--ui-text); color: var(--text); background: rgba(26, 38, 70, 0.95); border: 1px solid rgba(140, 180, 255, 0.45);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); animation: coach-in 260ms var(--ease); }
+.coach.coach-walk { top: calc(var(--safe-top, 0px) + 116px); bottom: auto; }
+.coach.out { opacity: 0; transition: opacity 200ms; }
+@keyframes coach-in { from { opacity: 0; transform: translateX(-50%) translateY(8px); } }
+.coach-icon { width: 36px; height: 36px; border-radius: 12px; display: grid; place-items: center; color: #bcd4ff; background: rgba(120, 160, 255, 0.18); }
+.coach-title { font-weight: 700; font-size: 1.05em; }
+.coach-body { margin-top: 3px; line-height: 1.45; color: rgba(236, 241, 252, 0.86); }
+.coach-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 6px; }
+.coach-actions button { min-height: 40px; padding: 0 14px; border-radius: 12px; font-weight: 650; }
+.coach-ok { background: var(--accent); color: #fff; }
+.coach-skip { color: var(--muted); }
+html:not(.model) .coach { bottom: 90px; }
+.card.disconnected .walk-bar { top: calc(var(--safe-top, 0px) + 116px); }
+
+/* ---------- hold to confirm (ui/dom.js holdToConfirm): "all off" acts only on a long press ---------- */
+.holdable { position: relative; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.holdable::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+  background: conic-gradient(rgba(255, 205, 130, 0.5) calc(var(--hold, 0) * 1turn), transparent 0);
+  transition: opacity 140ms ease; }
+.holdable.holding::after { opacity: 1; }
+/* the header's round power button: the sweep spills a little past the rim, like a ring closing */
+.round.power.holdable::after { inset: -3px; }
+/* the room card's 全部关闭: small and secondary next to the big 全部打开, but a full 32 pt+ target */
+.rcard-alloff { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--muted); background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); }
+.rcard-alloff::before { content: ''; position: absolute; inset: -4px; } /* 44 px hit area */
+.rcard-alloff:active { transform: scale(0.94); }

@@ -6,6 +6,7 @@
 //   automation "when it turns on: wait D, turn it off" (a delay) or "on for D: turn it off" (a `for`)
 // watchTimers() reports, every second, which items are counting down: { left, total } in seconds.
 import { getHass } from './ha.js';
+import { T } from './ui/strings.js';
 
 const list = (x) => (x == null ? [] : Array.isArray(x) ? x : [x]);
 const objectId = (eid) => eid.split('.')[1] || '';
@@ -107,7 +108,7 @@ export function timerNow(src, st, now = Date.now(), memo = new Map()) {
   if (src.tplink && (!src.tplink.enabled || st[src.tplink.enabled]?.state === 'on')) {
     const ends = Date.parse(st[src.tplink.at]?.state);
     const mins = Number(st[src.tplink.minutes]?.state);
-    if (ends > now) cands.push({ ends, total: Number.isFinite(mins) && mins > 0 ? mins * 60 : 0, how: 'Auto-off' });
+    if (ends > now) cands.push({ ends, total: Number.isFinite(mins) && mins > 0 ? mins * 60 : 0, how: T.timerHow.auto });
   }
   if (src.countdown) {
     const n = st[src.countdown];
@@ -117,7 +118,7 @@ export function timerNow(src, st, now = Date.now(), memo = new Map()) {
       const m = memo.get(src.countdown);
       const total = m && m.since === dev.last_changed ? Math.max(m.total, v) : v; // the longest seen while on
       memo.set(src.countdown, { since: dev.last_changed, total });
-      if (ends > now) cands.push({ ends, total, how: 'Timer' });
+      if (ends > now) cands.push({ ends, total, how: T.timerHow.timer });
     }
   }
   for (const a of src.autos) {
@@ -137,12 +138,12 @@ export function timerNow(src, st, now = Date.now(), memo = new Map()) {
   return { left, total: Math.max(c.total, left), how: c.how };
 }
 
-/** Short and long forms of a time left: "2h05" / "42m" / "45s", and "2:05:10" / "42:10". */
+/** Short and long forms of a time left: "2时05分" / "42分" / "45秒", and "2:05:10" / "42:10". */
 export function shortLeft(s) {
   s = Math.max(0, Math.ceil(s));
-  if (s >= 3600) return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`;
-  if (s >= 60) return `${Math.ceil(s / 60)}m`;
-  return `${s}s`;
+  if (s >= 3600) return T.shortLeft(Math.floor(s / 3600), Math.floor((s % 3600) / 60));
+  if (s >= 60) return T.shortLeft(null, Math.ceil(s / 60));
+  return T.shortLeft(null, null, s);
 }
 export function longLeft(s) {
   s = Math.max(0, Math.ceil(s));
@@ -150,10 +151,9 @@ export function longLeft(s) {
   const p = (n) => String(n).padStart(2, '0');
   return hh ? `${hh}:${p(mm)}:${p(ss)}` : `${mm}:${p(ss)}`;
 }
-/** "2 h 5 min" for durations people set. */
+/** "2 小时 5 分钟" for durations people set. */
 export function spoken(s) {
-  const hh = Math.floor(s / 3600), mm = Math.round((s % 3600) / 60);
-  return [hh ? `${hh} h` : '', mm ? `${mm} min` : ''].filter(Boolean).join(' ') || '0 min';
+  return T.dur(Math.floor(s / 3600), Math.round((s % 3600) / 60));
 }
 
 /**
