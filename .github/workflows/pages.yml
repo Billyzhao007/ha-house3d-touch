@@ -16,12 +16,14 @@ concurrency:
 
 jobs:
   build:
+    # Pages needs a public repo with Pages enabled; opt in with the repo variable DEPLOY_PAGES=true.
+    if: vars.DEPLOY_PAGES == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
