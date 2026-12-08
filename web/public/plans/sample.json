@@ -1,0 +1,1863 @@
+{
+ "version": 1,
+ "name": "Sample House",
+ "wallHeight": 2.6,
+ "interiorWallHeight": 1.25,
+ "camera": {
+  "azimuth": 34,
+  "elevation": 47
+ },
+ "outdoorTemp": 24,
+ "north": 20,
+ "rooms": [
+  {
+   "id": "bedroom1",
+   "name": "Bedroom 1",
+   "rect": [
+    0,
+    0,
+    4.0,
+    3.6
+   ],
+   "floor": "walnut",
+   "level": "f1"
+  },
+  {
+   "id": "bath",
+   "name": "Bathroom",
+   "rect": [
+    4.0,
+    0,
+    2.4,
+    2.2
+   ],
+   "floor": "tile",
+   "level": "f1"
+  },
+  {
+   "id": "laundry",
+   "name": "Laundry",
+   "rect": [
+    4.0,
+    2.2,
+    2.4,
+    1.4
+   ],
+   "floor": "tile",
+   "level": "f1"
+  },
+  {
+   "id": "bedroom2",
+   "name": "Bedroom 2",
+   "rect": [
+    6.4,
+    0,
+    4.0,
+    3.6
+   ],
+   "floor": "oak",
+   "level": "f1"
+  },
+  {
+   "id": "living",
+   "name": "Living Room",
+   "rect": [
+    0,
+    3.6,
+    6.4,
+    4.6
+   ],
+   "floor": "oak",
+   "level": "f1"
+  },
+  {
+   "id": "kitchen",
+   "name": "Kitchen",
+   "rect": [
+    6.4,
+    3.6,
+    4.0,
+    4.6
+   ],
+   "floor": "stone",
+   "level": "f1"
+  },
+  {
+   "id": "study",
+   "name": "Study",
+   "rect": [
+    0,
+    0,
+    4.0,
+    3.6
+   ],
+   "floor": "oak",
+   "level": "f2"
+  },
+  {
+   "id": "landing",
+   "name": "Landing",
+   "rect": [
+    4.0,
+    0,
+    2.4,
+    3.6
+   ],
+   "floor": "oak",
+   "level": "f2"
+  },
+  {
+   "id": "guest",
+   "name": "Guest Room",
+   "rect": [
+    6.4,
+    0,
+    4.0,
+    3.6
+   ],
+   "floor": "walnut",
+   "level": "f2"
+  }
+ ],
+ "openings": [
+  {
+   "type": "door",
+   "from": [
+    2.0,
+    3.6
+   ],
+   "to": [
+    2.85,
+    3.6
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "door",
+   "from": [
+    5.45,
+    3.6
+   ],
+   "to": [
+    6.25,
+    3.6
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "door",
+   "from": [
+    5.45,
+    2.2
+   ],
+   "to": [
+    6.25,
+    2.2
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "door",
+   "from": [
+    6.55,
+    3.6
+   ],
+   "to": [
+    7.35,
+    3.6
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "open",
+   "from": [
+    6.4,
+    4.2
+   ],
+   "to": [
+    6.4,
+    7.6
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "door",
+   "from": [
+    5.3,
+    8.2
+   ],
+   "to": [
+    6.2,
+    8.2
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "window",
+   "from": [
+    0,
+    0.45
+   ],
+   "to": [
+    0,
+    1.55
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "window",
+   "from": [
+    1.4,
+    0
+   ],
+   "to": [
+    2.8,
+    0
+   ],
+   "sill": 1.5,
+   "head": 2.2,
+   "level": "f1"
+  },
+  {
+   "type": "window",
+   "from": [
+    4.7,
+    0
+   ],
+   "to": [
+    5.6,
+    0
+   ],
+   "sill": 1.5,
+   "head": 2.1,
+   "level": "f1"
+  },
+  {
+   "type": "window",
+   "from": [
+    6.8,
+    0
+   ],
+   "to": [
+    7.8,
+    0
+   ],
+   "sill": 1.5,
+   "head": 2.2,
+   "level": "f1"
+  },
+  {
+   "type": "window",
+   "from": [
+    10.4,
+    1.0
+   ],
+   "to": [
+    10.4,
+    2.4
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "window",
+   "from": [
+    0,
+    7.0
+   ],
+   "to": [
+    0,
+    7.9
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "window",
+   "from": [
+    0.9,
+    8.2
+   ],
+   "to": [
+    2.7,
+    8.2
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "window",
+   "from": [
+    7.4,
+    8.2
+   ],
+   "to": [
+    9.0,
+    8.2
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "window",
+   "from": [
+    10.4,
+    4.6
+   ],
+   "to": [
+    10.4,
+    6.6
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "door",
+   "from": [
+    4.0,
+    1.4
+   ],
+   "to": [
+    4.0,
+    2.2
+   ],
+   "level": "f2"
+  },
+  {
+   "type": "door",
+   "from": [
+    6.4,
+    1.4
+   ],
+   "to": [
+    6.4,
+    2.2
+   ],
+   "level": "f2"
+  },
+  {
+   "type": "window",
+   "from": [
+    1.2,
+    0
+   ],
+   "to": [
+    2.8,
+    0
+   ],
+   "level": "f2"
+  },
+  {
+   "type": "window",
+   "from": [
+    7.6,
+    0
+   ],
+   "to": [
+    9.2,
+    0
+   ],
+   "level": "f2"
+  },
+  {
+   "type": "window",
+   "from": [
+    1.0,
+    3.6
+   ],
+   "to": [
+    3.0,
+    3.6
+   ],
+   "level": "f2"
+  },
+  {
+   "type": "window",
+   "from": [
+    7.4,
+    3.6
+   ],
+   "to": [
+    9.4,
+    3.6
+   ],
+   "level": "f2"
+  }
+ ],
+ "furniture": [
+  {
+   "type": "tvStand",
+   "pos": [
+    0.3,
+    5.75
+   ],
+   "rot": 90,
+   "width": 1.6,
+   "level": "f1"
+  },
+  {
+   "type": "rug",
+   "pos": [
+    2.4,
+    5.75
+   ],
+   "size": [
+    2.8,
+    3.0
+   ],
+   "color": "#3b4a66",
+   "level": "f1"
+  },
+  {
+   "type": "sofa",
+   "pos": [
+    3.6,
+    5.75
+   ],
+   "rot": -90,
+   "width": 2.4,
+   "color": "#8b93a7",
+   "level": "f1"
+  },
+  {
+   "type": "coffeeTable",
+   "pos": [
+    2.2,
+    5.75
+   ],
+   "rot": 90,
+   "level": "f1"
+  },
+  {
+   "type": "armchair",
+   "pos": [
+    2.2,
+    7.3
+   ],
+   "rot": -165,
+   "color": "#c28a5a",
+   "level": "f1"
+  },
+  {
+   "type": "plant",
+   "pos": [
+    0.45,
+    7.7
+   ],
+   "height": 1.4,
+   "level": "f1"
+  },
+  {
+   "type": "bed",
+   "pos": [
+    2.1,
+    1.23
+   ],
+   "width": 1.5,
+   "color": "#7f8fb5",
+   "level": "f1"
+  },
+  {
+   "type": "nightstand",
+   "pos": [
+    0.98,
+    0.36
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "nightstand",
+   "pos": [
+    3.22,
+    0.36
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "rug",
+   "pos": [
+    2.1,
+    2.35
+   ],
+   "size": [
+    2.0,
+    1.2
+   ],
+   "color": "#6a5a52",
+   "level": "f1"
+  },
+  {
+   "type": "dresser",
+   "pos": [
+    3.725,
+    1.6
+   ],
+   "rot": -90,
+   "width": 1.2,
+   "level": "f1"
+  },
+  {
+   "type": "wardrobe",
+   "pos": [
+    0.4,
+    2.65
+   ],
+   "rot": 90,
+   "width": 1.6,
+   "level": "f1"
+  },
+  {
+   "type": "plant",
+   "pos": [
+    3.6,
+    3.2
+   ],
+   "height": 0.9,
+   "level": "f1"
+  },
+  {
+   "type": "bed",
+   "pos": [
+    7.29,
+    1.23
+   ],
+   "width": 1.4,
+   "color": "#9bb08a",
+   "level": "f1"
+  },
+  {
+   "type": "nightstand",
+   "pos": [
+    8.38,
+    0.36
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "wardrobe",
+   "pos": [
+    9.47,
+    0.4
+   ],
+   "width": 1.5,
+   "level": "f1"
+  },
+  {
+   "type": "desk",
+   "pos": [
+    9.915,
+    1.85
+   ],
+   "rot": -90,
+   "width": 1.2,
+   "level": "f1"
+  },
+  {
+   "type": "rug",
+   "pos": [
+    8.3,
+    2.1
+   ],
+   "size": [
+    1.8,
+    1.6
+   ],
+   "color": "#5a4a3c",
+   "level": "f1"
+  },
+  {
+   "type": "plant",
+   "pos": [
+    9.8,
+    3.2
+   ],
+   "height": 1.1,
+   "level": "f1"
+  },
+  {
+   "type": "bathtub",
+   "pos": [
+    5.42,
+    0.55
+   ],
+   "level": "f1"
+  },
+  {
+   "type": "toilet",
+   "pos": [
+    6.02,
+    1.2
+   ],
+   "rot": -90,
+   "level": "f1"
+  },
+  {
+   "type": "vanity",
+   "pos": [
+    4.3,
+    1.6
+   ],
+   "rot": 90,
+   "width": 0.9,
+   "level": "f1"
+  },
+  {
+   "type": "kitchen",
+   "pos": [
+    8.465,
+    3.96
+   ],
+   "width": 2.05,
+   "upper": true,
+   "level": "f1"
+  },
+  {
+   "type": "sideboard",
+   "pos": [
+    10.09,
+    5.7
+   ],
+   "rot": -90,
+   "width": 1.4,
+   "level": "f1"
+  },
+  {
+   "type": "diningSet",
+   "pos": [
+    8.2,
+    6.4
+   ],
+   "width": 1.4,
+   "chairs": 4,
+   "level": "f1"
+  },
+  {
+   "type": "plant",
+   "pos": [
+    6.85,
+    7.68
+   ],
+   "height": 1.2,
+   "level": "f1"
+  },
+  {
+   "type": "desk",
+   "pos": [
+    0.4,
+    1.8
+   ],
+   "rot": 90,
+   "width": 1.4,
+   "level": "f2"
+  },
+  {
+   "type": "bookshelf",
+   "pos": [
+    2.0,
+    0.2
+   ],
+   "width": 1.6,
+   "level": "f2"
+  },
+  {
+   "type": "armchair",
+   "pos": [
+    3.1,
+    2.8
+   ],
+   "rot": -135,
+   "color": "#c28a5a",
+   "level": "f2"
+  },
+  {
+   "type": "rug",
+   "pos": [
+    2.2,
+    2.0
+   ],
+   "size": [
+    1.8,
+    1.4
+   ],
+   "color": "#3b4a66",
+   "level": "f2"
+  },
+  {
+   "type": "plant",
+   "pos": [
+    5.9,
+    3.2
+   ],
+   "height": 1.2,
+   "level": "f2"
+  },
+  {
+   "type": "bed",
+   "pos": [
+    8.4,
+    1.23
+   ],
+   "width": 1.4,
+   "color": "#b5a27f",
+   "level": "f2"
+  },
+  {
+   "type": "nightstand",
+   "pos": [
+    7.3,
+    0.36
+   ],
+   "level": "f2"
+  },
+  {
+   "type": "wardrobe",
+   "pos": [
+    10.0,
+    2.6
+   ],
+   "rot": -90,
+   "width": 1.4,
+   "level": "f2"
+  }
+ ],
+ "lights": [
+  {
+   "id": "living.ceiling",
+   "name": "Ceiling Light",
+   "room": "living",
+   "type": "ceiling",
+   "pos": [
+    2.6,
+    5.75
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.living_ceiling"
+   }
+  },
+  {
+   "id": "living.floor_lamp",
+   "name": "Floor Lamp",
+   "room": "living",
+   "type": "floor",
+   "pos": [
+    0.4,
+    4.0
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.living_floor_lamp"
+   }
+  },
+  {
+   "id": "living.lamp_plug",
+   "name": "Lamp Plug",
+   "room": "living",
+   "type": "outlet",
+   "pos": [
+    3.6,
+    3.6
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "switch.living_lamp_plug"
+   }
+  },
+  {
+   "id": "living.reading_lamp",
+   "name": "Reading Lamp",
+   "room": "living",
+   "type": "floor",
+   "pos": [
+    3.6,
+    4.25
+   ],
+   "poweredBy": "living.lamp_plug",
+   "led": 2700
+  },
+  {
+   "id": "living.tv_backlight",
+   "name": "TV Backlight",
+   "room": "living",
+   "type": "strip",
+   "pos": [
+    0.15,
+    5.75
+   ],
+   "rot": 90,
+   "y": 0.92,
+   "length": 1.2,
+   "capabilities": [
+    "brightness",
+    "color"
+   ],
+   "color": "#6a4cff",
+   "link": {
+    "service": "homeassistant",
+    "id": "light.tv_backlight"
+   },
+   "follow": "input_boolean.tv_backlight_follows_screen"
+  },
+  {
+   "id": "living.tv",
+   "name": "TV",
+   "room": "living",
+   "type": "tv",
+   "pos": [
+    0.24,
+    5.75
+   ],
+   "rot": 90,
+   "length": 1.45,
+   "link": {
+    "service": "homeassistant",
+    "id": "media_player.living_tv"
+   },
+   "remote": "remote.living_tv",
+   "volumeScript": "script.living_soundbar_volume_step"
+  },
+  {
+   "id": "living.soundbar",
+   "name": "Soundbar",
+   "room": "living",
+   "type": "soundbar",
+   "pos": [
+    0.43,
+    5.75
+   ],
+   "rot": 90,
+   "length": 0.9,
+   "link": {
+    "service": "homeassistant",
+    "id": "media_player.living_soundbar"
+   }
+  },
+  {
+   "id": "living.speaker_left",
+   "name": "Rear Speaker Left",
+   "room": "living",
+   "type": "speaker",
+   "pos": [
+    4.55,
+    6.75
+   ],
+   "rot": -90,
+   "poweredBy": "living.soundbar"
+  },
+  {
+   "id": "living.speaker_right",
+   "name": "Rear Speaker Right",
+   "room": "living",
+   "type": "speaker",
+   "pos": [
+    4.55,
+    4.75
+   ],
+   "rot": -90,
+   "poweredBy": "living.soundbar"
+  },
+  {
+   "id": "living.entry_switch",
+   "name": "Entry Switch",
+   "room": "living",
+   "type": "switch",
+   "pos": [
+    6.35,
+    7.9
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "switch.entry_spots"
+   }
+  },
+  {
+   "id": "living.entry_spots",
+   "name": "Entry Spots",
+   "room": "living",
+   "type": "spots",
+   "pos": [
+    5.75,
+    7.35
+   ],
+   "poweredBy": "living.entry_switch",
+   "led": 4000
+  },
+  {
+   "id": "living.bike",
+   "name": "E-Bike",
+   "room": "living",
+   "type": "bike",
+   "pos": [
+    4.25,
+    7.72
+   ],
+   "rot": 90,
+   "link": {
+    "service": "homeassistant",
+    "id": "switch.ebike_charger"
+   }
+  },
+  {
+   "id": "bedroom1.fan",
+   "name": "Ceiling Fan",
+   "room": "bedroom1",
+   "type": "ceilingFan",
+   "pos": [
+    2.1,
+    1.45
+   ],
+   "poweredBy": "bedroom1.fan_switch",
+   "hasLight": true,
+   "led": 3000
+  },
+  {
+   "id": "bedroom1.fan_switch",
+   "name": "Fan Switch",
+   "room": "bedroom1",
+   "type": "switch",
+   "pos": [
+    3.05,
+    3.6
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "switch.bedroom_1_ceiling_fan"
+   }
+  },
+  {
+   "id": "bedroom1.lamp_left",
+   "name": "Bedside Lamp Left",
+   "room": "bedroom1",
+   "type": "table",
+   "pos": [
+    0.98,
+    0.36
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.bedroom_1_lamp_left"
+   }
+  },
+  {
+   "id": "bedroom1.lamp_right",
+   "name": "Bedside Lamp Right",
+   "room": "bedroom1",
+   "type": "table",
+   "pos": [
+    3.22,
+    0.36
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.bedroom_1_lamp_right"
+   }
+  },
+  {
+   "id": "bedroom1.presence",
+   "name": "Presence Sensor",
+   "room": "bedroom1",
+   "type": "presence",
+   "pos": [
+    3.8,
+    1.25
+   ],
+   "rot": -90,
+   "presence": "binary_sensor.bedroom_1_presence",
+   "moving": "binary_sensor.bedroom_1_moving",
+   "distance": "sensor.bedroom_1_distance",
+   "inBed": "binary_sensor.bedroom_1_in_bed"
+  },
+  {
+   "id": "bedroom2.ceiling",
+   "name": "Ceiling Light",
+   "room": "bedroom2",
+   "type": "ceiling",
+   "pos": [
+    8.4,
+    1.8
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.bedroom_2_ceiling"
+   }
+  },
+  {
+   "id": "bedroom2.lamp",
+   "name": "Bedside Lamp",
+   "room": "bedroom2",
+   "type": "table",
+   "pos": [
+    8.38,
+    0.36
+   ],
+   "capabilities": [
+    "brightness",
+    "color"
+   ],
+   "color": "#ff9a5c",
+   "link": {
+    "service": "homeassistant",
+    "id": "light.bedroom_2_lamp"
+   }
+  },
+  {
+   "id": "bedroom2.desk_lamp",
+   "name": "Desk Lamp",
+   "room": "bedroom2",
+   "type": "table",
+   "pos": [
+    10.05,
+    1.4
+   ],
+   "capabilities": [
+    "brightness"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.bedroom_2_desk_lamp"
+   },
+   "led": 4000
+  },
+  {
+   "id": "bedroom2.fan_plug",
+   "name": "Fan Plug",
+   "room": "bedroom2",
+   "type": "outlet",
+   "pos": [
+    8.0,
+    3.6
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "switch.bedroom_2_fan_plug"
+   }
+  },
+  {
+   "id": "bedroom2.fan",
+   "name": "Floor Fan",
+   "room": "bedroom2",
+   "type": "floorFan",
+   "pos": [
+    8.0,
+    2.75
+   ],
+   "rot": -155,
+   "poweredBy": "bedroom2.fan_plug"
+  },
+  {
+   "id": "bedroom2.presence",
+   "name": "Presence Sensor",
+   "room": "bedroom2",
+   "type": "presence",
+   "pos": [
+    10.1,
+    2.3
+   ],
+   "rot": -110,
+   "presence": "binary_sensor.bedroom_2_presence",
+   "moving": "binary_sensor.bedroom_2_moving",
+   "distance": "sensor.bedroom_2_distance",
+   "inBed": "binary_sensor.bedroom_2_in_bed"
+  },
+  {
+   "id": "bath.ceiling",
+   "name": "Ceiling Light",
+   "room": "bath",
+   "type": "ceiling",
+   "pos": [
+    5.2,
+    1.15
+   ],
+   "capabilities": [
+    "brightness"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.bathroom_ceiling"
+   }
+  },
+  {
+   "id": "bath.mirror",
+   "name": "Mirror Light",
+   "room": "bath",
+   "type": "strip",
+   "pos": [
+    4.1,
+    1.6
+   ],
+   "rot": 90,
+   "y": 1.95,
+   "length": 0.7,
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.bathroom_mirror"
+   }
+  },
+  {
+   "id": "laundry.ceiling",
+   "name": "Ceiling Light",
+   "room": "laundry",
+   "type": "ceiling",
+   "pos": [
+    5.2,
+    2.95
+   ],
+   "capabilities": [
+    "brightness"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.laundry_ceiling"
+   }
+  },
+  {
+   "id": "laundry.washer_plug",
+   "name": "Washer Plug",
+   "room": "laundry",
+   "type": "outlet",
+   "pos": [
+    4.41,
+    2.2
+   ],
+   "y": 1.0,
+   "link": {
+    "service": "homeassistant",
+    "id": "switch.washer_plug"
+   }
+  },
+  {
+   "id": "laundry.washer",
+   "name": "Washer",
+   "room": "laundry",
+   "type": "washer",
+   "pos": [
+    4.41,
+    2.63
+   ],
+   "poweredBy": "laundry.washer_plug"
+  },
+  {
+   "id": "laundry.dryer",
+   "name": "Dryer",
+   "room": "laundry",
+   "type": "dryer",
+   "pos": [
+    5.05,
+    2.63
+   ]
+  },
+  {
+   "id": "kitchen.pendant",
+   "name": "Dining Pendant",
+   "room": "kitchen",
+   "type": "pendant",
+   "pos": [
+    8.2,
+    6.4
+   ],
+   "y": 1.75,
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.dining_pendant"
+   }
+  },
+  {
+   "id": "kitchen.switch",
+   "name": "Kitchen Switch",
+   "room": "kitchen",
+   "type": "switch",
+   "pos": [
+    6.4,
+    3.95
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "switch.kitchen_spots"
+   }
+  },
+  {
+   "id": "kitchen.spots",
+   "name": "Kitchen Spots",
+   "room": "kitchen",
+   "type": "spots",
+   "pos": [
+    8.465,
+    4.45
+   ],
+   "poweredBy": "kitchen.switch",
+   "led": 4000
+  },
+  {
+   "id": "kitchen.counter",
+   "name": "Counter Light",
+   "room": "kitchen",
+   "type": "strip",
+   "pos": [
+    8.465,
+    3.96
+   ],
+   "y": 1.42,
+   "length": 1.85,
+   "capabilities": [
+    "brightness"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.kitchen_counter"
+   }
+  },
+  {
+   "id": "kitchen.fridge",
+   "name": "Fridge",
+   "room": "kitchen",
+   "type": "fridge",
+   "pos": [
+    9.89,
+    4.06
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "switch.fridge_plug"
+   },
+   "critical": true,
+   "confirmOff": true
+  },
+  {
+   "id": "living.down1",
+   "name": "Downlights",
+   "room": "living",
+   "type": "downlight",
+   "pos": [
+    1.4,
+    4.5
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.living_downlights"
+   }
+  },
+  {
+   "id": "living.down2",
+   "name": "Downlights",
+   "room": "living",
+   "type": "downlight",
+   "pos": [
+    1.4,
+    7.2
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.living_downlights"
+   },
+   "glowOnly": true
+  },
+  {
+   "id": "living.down3",
+   "name": "Downlights",
+   "room": "living",
+   "type": "downlight",
+   "pos": [
+    4.8,
+    4.5
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.living_downlights"
+   },
+   "glowOnly": true
+  },
+  {
+   "id": "living.down4",
+   "name": "Downlights",
+   "room": "living",
+   "type": "downlight",
+   "pos": [
+    4.8,
+    7.2
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.living_downlights"
+   },
+   "glowOnly": true
+  },
+  {
+   "id": "kitchen.down1",
+   "name": "Downlights",
+   "room": "kitchen",
+   "type": "downlight",
+   "pos": [
+    7.4,
+    5.2
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.kitchen_downlights"
+   }
+  },
+  {
+   "id": "kitchen.down2",
+   "name": "Downlights",
+   "room": "kitchen",
+   "type": "downlight",
+   "pos": [
+    9.4,
+    5.2
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.kitchen_downlights"
+   },
+   "glowOnly": true
+  },
+  {
+   "id": "kitchen.down3",
+   "name": "Downlights",
+   "room": "kitchen",
+   "type": "downlight",
+   "pos": [
+    7.4,
+    7.4
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.kitchen_downlights"
+   },
+   "glowOnly": true
+  },
+  {
+   "id": "kitchen.down4",
+   "name": "Downlights",
+   "room": "kitchen",
+   "type": "downlight",
+   "pos": [
+    9.4,
+    7.4
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.kitchen_downlights"
+   },
+   "glowOnly": true
+  },
+  {
+   "id": "living.curtain",
+   "name": "Curtain",
+   "room": "living",
+   "type": "curtain",
+   "kind": "cloth",
+   "pos": [
+    1.8,
+    8.12
+   ],
+   "rot": 180,
+   "length": 2.3,
+   "y": 2.5,
+   "bottom": 0.02,
+   "outer": true,
+   "capabilities": [
+    "brightness"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "cover.living_curtain"
+   }
+  },
+  {
+   "id": "kitchen.blind",
+   "name": "Roller Blind",
+   "room": "kitchen",
+   "type": "curtain",
+   "kind": "roller",
+   "pos": [
+    8.2,
+    8.12
+   ],
+   "rot": 180,
+   "length": 1.8,
+   "y": 2.45,
+   "bottom": 0.9,
+   "outer": true,
+   "capabilities": [
+    "brightness"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "cover.kitchen_blind"
+   }
+  },
+  {
+   "id": "bedroom1.shade",
+   "name": "Day-night Shade",
+   "room": "bedroom1",
+   "type": "curtain",
+   "kind": "dayNight",
+   "closedAt": 0.15,
+   "pos": [
+    2.1,
+    0.08
+   ],
+   "rot": 0,
+   "length": 1.6,
+   "y": 2.3,
+   "bottom": 1.45,
+   "outer": true,
+   "capabilities": [
+    "brightness"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "cover.bedroom_1_shade"
+   }
+  },
+  {
+   "id": "study.down1",
+   "name": "Downlights",
+   "room": "study",
+   "type": "downlight",
+   "pos": [
+    1.2,
+    1.2
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.study_downlights"
+   }
+  },
+  {
+   "id": "study.down2",
+   "name": "Downlights",
+   "room": "study",
+   "type": "downlight",
+   "pos": [
+    2.8,
+    1.2
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.study_downlights"
+   },
+   "glowOnly": true
+  },
+  {
+   "id": "study.down3",
+   "name": "Downlights",
+   "room": "study",
+   "type": "downlight",
+   "pos": [
+    1.2,
+    2.6
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.study_downlights"
+   },
+   "glowOnly": true
+  },
+  {
+   "id": "study.down4",
+   "name": "Downlights",
+   "room": "study",
+   "type": "downlight",
+   "pos": [
+    2.8,
+    2.6
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.study_downlights"
+   },
+   "glowOnly": true
+  },
+  {
+   "id": "study.desk_lamp",
+   "name": "Desk Lamp",
+   "room": "study",
+   "type": "table",
+   "pos": [
+    0.4,
+    2.2
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.study_desk_lamp"
+   }
+  },
+  {
+   "id": "study.curtain",
+   "name": "Curtain",
+   "room": "study",
+   "type": "curtain",
+   "kind": "sheer",
+   "pos": [
+    2.0,
+    3.52
+   ],
+   "rot": 180,
+   "length": 2.3,
+   "y": 2.5,
+   "bottom": 0.02,
+   "outer": true,
+   "capabilities": [
+    "brightness"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "cover.study_curtain"
+   }
+  },
+  {
+   "id": "landing.pendant",
+   "name": "Pendant",
+   "room": "landing",
+   "type": "pendant",
+   "pos": [
+    5.2,
+    1.8
+   ],
+   "y": 1.9,
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.landing_pendant"
+   }
+  },
+  {
+   "id": "guest.ceiling",
+   "name": "Ceiling Light",
+   "room": "guest",
+   "type": "ceiling",
+   "pos": [
+    8.4,
+    1.9
+   ],
+   "capabilities": [
+    "brightness",
+    "temp"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.guest_ceiling"
+   }
+  },
+  {
+   "id": "guest.lamp",
+   "name": "Bedside Lamp",
+   "room": "guest",
+   "type": "table",
+   "pos": [
+    7.3,
+    0.36
+   ],
+   "capabilities": [
+    "brightness",
+    "color"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "light.guest_lamp"
+   }
+  },
+  {
+   "id": "guest.shade",
+   "name": "Day-night Shade",
+   "room": "guest",
+   "type": "curtain",
+   "kind": "dayNight",
+   "closedAt": 0.15,
+   "pos": [
+    8.4,
+    0.08
+   ],
+   "rot": 0,
+   "length": 1.8,
+   "y": 2.3,
+   "bottom": 0.95,
+   "outer": true,
+   "capabilities": [
+    "brightness"
+   ],
+   "link": {
+    "service": "homeassistant",
+    "id": "cover.guest_shade"
+   }
+  }
+ ],
+ "acs": [
+  {
+   "id": "thermostat",
+   "name": "Thermostat",
+   "room": "living",
+   "type": "thermostat",
+   "wall": "west",
+   "pos": [
+    0,
+    4.5
+   ],
+   "y": 1.5,
+   "min": 16,
+   "max": 30,
+   "link": {
+    "service": "homeassistant",
+    "id": "climate.thermostat"
+   }
+  },
+  {
+   "id": "bedroom2.ac",
+   "name": "AC",
+   "room": "bedroom2",
+   "wall": "east",
+   "pos": [
+    10.31,
+    1.8
+   ],
+   "y": 2.3,
+   "min": 16,
+   "max": 30,
+   "link": {
+    "service": "homeassistant",
+    "id": "climate.bedroom_2_ac"
+   }
+  },
+  {
+   "id": "study.ac",
+   "name": "AC",
+   "room": "study",
+   "wall": "west",
+   "pos": [
+    0.09,
+    1.0
+   ],
+   "y": 2.3,
+   "min": 16,
+   "max": 30,
+   "link": {
+    "service": "homeassistant",
+    "id": "climate.study_ac"
+   }
+  }
+ ],
+ "scenes": [
+  {
+   "id": "bright",
+   "name": "Bright",
+   "icon": "sun",
+   "lights": {
+    "*": {
+     "on": true,
+     "brightness": 1,
+     "temp": 4000
+    }
+   }
+  },
+  {
+   "id": "cozy",
+   "name": "Cozy",
+   "icon": "sofa",
+   "lights": {
+    "*": {
+     "on": false
+    },
+    "living.floor_lamp": {
+     "on": true,
+     "brightness": 0.6,
+     "temp": 2700
+    },
+    "living.lamp_plug": {
+     "on": true
+    },
+    "living.tv_backlight": {
+     "on": true,
+     "brightness": 0.6,
+     "color": "#ff7a3c"
+    },
+    "kitchen.pendant": {
+     "on": true,
+     "brightness": 0.4,
+     "temp": 2400
+    },
+    "kitchen.counter": {
+     "on": true,
+     "brightness": 0.5
+    }
+   }
+  },
+  {
+   "id": "movie",
+   "name": "Movie",
+   "icon": "film",
+   "lights": {
+    "*": {
+     "on": false
+    },
+    "living.tv_backlight": {
+     "on": true,
+     "brightness": 0.9,
+     "color": "#6a4cff"
+    },
+    "kitchen.counter": {
+     "on": true,
+     "brightness": 0.15
+    }
+   }
+  },
+  {
+   "id": "dinner",
+   "name": "Dinner",
+   "icon": "table",
+   "lights": {
+    "*": {
+     "on": false
+    },
+    "kitchen.pendant": {
+     "on": true,
+     "brightness": 0.8,
+     "temp": 2700
+    },
+    "kitchen.counter": {
+     "on": true,
+     "brightness": 0.5
+    },
+    "living.floor_lamp": {
+     "on": true,
+     "brightness": 0.4,
+     "temp": 2700
+    }
+   }
+  },
+  {
+   "id": "night",
+   "name": "Night",
+   "icon": "moon",
+   "lights": {
+    "*": {
+     "on": false
+    },
+    "bedroom1.lamp_left": {
+     "on": true,
+     "brightness": 0.2,
+     "temp": 2200
+    },
+    "bath.mirror": {
+     "on": true,
+     "brightness": 0.25,
+     "temp": 2300
+    }
+   },
+   "acs": {
+    "thermostat": {
+     "target": 20
+    }
+   }
+  },
+  {
+   "id": "away",
+   "name": "Away",
+   "icon": "door",
+   "lights": {
+    "*": {
+     "on": false
+    },
+    "living.lamp_plug": {
+     "on": false
+    },
+    "bedroom2.fan_plug": {
+     "on": false
+    }
+   },
+   "acs": {
+    "thermostat": {
+     "target": 17
+    }
+   }
+  }
+ ],
+ "levels": [
+  {
+   "id": "f1",
+   "name": "Ground floor"
+  },
+  {
+   "id": "f2",
+   "name": "Upper floor"
+  }
+ ]
+}

@@ -1,0 +1,51 @@
+# A 24-hour energy card for a Home Assistant dashboard: solar and grid import stacked as areas,
+# total consumption as a line, 10-minute averages. Needs the apexcharts-card custom card (HACS).
+# The entity ids are placeholders: replace them with your own power sensors (W or kW).
+type: custom:apexcharts-card
+section_mode: true
+grid_options:
+  columns: 12
+  rows: 6
+graph_span: 24h
+span:
+  end: hour
+header:
+  show: false
+series:
+  - entity: sensor.solar_power
+    name: Solar
+    color: "#f39c12"
+    type: area
+    opacity: 0.75
+    stroke_width: 2
+    stack_group: total
+    group_by:
+      func: avg
+      duration: 10min
+  - entity: sensor.grid_import_power
+    name: Grid import
+    color: "#3498db"
+    type: area
+    opacity: 0.75
+    stroke_width: 2
+    stack_group: total
+    group_by:
+      func: avg
+      duration: 10min
+  - entity: sensor.home_power
+    name: Consumption
+    color: "#0f172a"
+    type: line
+    stroke_width: 2
+    group_by:
+      func: avg
+      duration: 10min
+apex_config:
+  chart:
+    stacked: true
+    stackType: normal
+  legend:
+    show: true
+    position: bottom
+  stroke:
+    width: 2
